@@ -50,6 +50,45 @@ export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
  */
 export const DEFAULT_GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image";
 
+/**
+ * The audio and video media types the Gemini Files API accepts as a media
+ * file (`uploadFile` then `generateFromMediaFile`). Bare `type/subtype`,
+ * lowercase, as the Gemini documentation names them.
+ */
+export const GEMINI_MEDIA_INPUT_MIME_TYPES: readonly string[] = [
+  "audio/wav",
+  "audio/mp3",
+  "audio/mpeg",
+  "audio/aiff",
+  "audio/aac",
+  "audio/ogg",
+  "audio/flac",
+  "video/mp4",
+  "video/mpeg",
+  "video/mov",
+  "video/avi",
+  "video/x-flv",
+  "video/mpg",
+  "video/webm",
+  "video/wmv",
+  "video/3gpp",
+];
+
+/**
+ * The host names whose URLs Gemini reads itself (YouTube videos): such a URL
+ * goes to `generate` as is and is never fetched first. Exact host names,
+ * lowercase; every spelling is its own entry.
+ */
+export const GEMINI_MEDIA_INPUT_URL_HOSTS: readonly string[] = [
+  "youtube.com",
+  "www.youtube.com",
+  "youtu.be",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtube-nocookie.com",
+  "www.youtube-nocookie.com",
+];
+
 const MAX_TOOL_RESULT_CHARS = 8000;
 
 // ---------------------------------------------------------------------------
@@ -347,6 +386,14 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
   return {
     provider: "gemini",
     defaultModel: DEFAULT_GEMINI_MODEL,
+
+    // The media input this provider accepts, stated by the adapter so the host
+    // needs no list of its own (cinatra-ai/cinatra#5113). Plain data; a host that
+    // does not read this member yet ignores it.
+    mediaInput: {
+      mimeTypes: GEMINI_MEDIA_INPUT_MIME_TYPES,
+      urlHosts: GEMINI_MEDIA_INPUT_URL_HOSTS,
+    },
 
     // -----------------------------------------------------------------------
     // generate — non-streaming, with optional multi-step tool loop
