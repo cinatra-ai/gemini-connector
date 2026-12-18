@@ -1,6 +1,6 @@
 {
   "name": "@cinatra-ai/gemini-connector",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "license": "Apache-2.0",
   "type": "module",
   "files": [
@@ -60,7 +60,7 @@
       "capabilities",
       "ui"
     ],
-    "sdkAbiRange": "^2",
+    "sdkAbiRange": "^2.10.0",
     "providerConfigKey": "cinatra-google-gemini",
     "llmProvider": {
       "abiVersion": 2,
@@ -75,7 +75,8 @@
         "allowed": ["gemini-3.5-flash"]
       },
       "defaultCapable": true,
-      "wizardEligible": false
+      "wizardEligible": false,
+      "skillDeliveryTransport": "system_prompt_inline"
     },
     "uiSurface": "schema-config",
     "configSchema": {
