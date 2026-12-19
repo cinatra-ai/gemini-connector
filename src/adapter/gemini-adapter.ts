@@ -22,6 +22,7 @@ import type {
   LlmResponse,
   LlmUsageData,
   LlmImageResponse,
+  LlmAttachmentInputSurface,
 } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
 // Native attachment emission is guarded; legacy behavior remains byte-identical
 // when no resolvedAttachments are present. The gemini value slices (the
@@ -88,6 +89,41 @@ export const GEMINI_MEDIA_INPUT_URL_HOSTS: readonly string[] = [
   "youtube-nocookie.com",
   "www.youtube-nocookie.com",
 ];
+
+/**
+ * The files a chat or agent attachment may hand to Gemini as the provider's own
+ * file reference, stated by the adapter so the host needs no rule of its own
+ * (cinatra-ai/cinatra#5113). Plain data, checked by the host with
+ * `validateLlmAttachmentInput`: model ids that start with `gemini` take PDF,
+ * plain text, Markdown, CSV and JSON files and every `image/...`, `audio/...`
+ * and `video/...` type, up to 100 MB each. The host hands each such file back
+ * labelled `gemini_file_data`, the label this adapter selects resolved
+ * attachments by. The host may reuse an uploaded file's reference for 47 hours
+ * (the Files API keeps a file about 48 hours). The Files API reference is a URL
+ * (`fileUri`), so the host treats a stored reference that is not a URL as stale
+ * and uploads the file again.
+ */
+export const GEMINI_ATTACHMENT_INPUT: LlmAttachmentInputSurface = {
+  rules: [
+    {
+      modelPrefixes: ["gemini"],
+      mimeTypes: [
+        "application/pdf",
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+        "application/json",
+        "image/",
+        "audio/",
+        "video/",
+      ],
+      maxBytes: 100 * 1024 * 1024,
+      nativeKind: "gemini_file_data",
+      cacheTtlMs: 47 * 60 * 60 * 1000,
+      providerFileIdIsUrl: true,
+    },
+  ],
+};
 
 const MAX_TOOL_RESULT_CHARS = 8000;
 
@@ -394,6 +430,11 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
       mimeTypes: GEMINI_MEDIA_INPUT_MIME_TYPES,
       urlHosts: GEMINI_MEDIA_INPUT_URL_HOSTS,
     },
+
+    // The attachment input this provider accepts, stated by the adapter so the
+    // host needs no rule of its own (cinatra-ai/cinatra#5113). Plain data; a host
+    // below SDK ABI 2.11.0 does not read it and applies its own, equal rules.
+    attachmentInput: GEMINI_ATTACHMENT_INPUT,
 
     // -----------------------------------------------------------------------
     // generate — non-streaming, with optional multi-step tool loop
