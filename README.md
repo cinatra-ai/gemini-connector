@@ -14,4 +14,5 @@ Gemini connector for cinatra. Registers an `llm-provider-surface` capability tha
 - Exposes `getConfiguredAPIKey`, `getLoggingSettings`, and `saveLoggingSettings` through the `llm-provider-surface` capability
 - Writes per-call request and response log files to a configurable log directory
 - Audio and video transcription via Gemini
+- Reads chat and agent attachments (PDF, plain text, Markdown, CSV, JSON, images, audio and video up to 100 MB) as Gemini files
 - Image generation via Gemini with handoff to downstream agents
