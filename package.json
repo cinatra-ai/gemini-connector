@@ -134,6 +134,7 @@
         }
       ]
     },
-    "mcpPrimitivePrefixes": ["gemini_"]
+    "mcpPrimitivePrefixes": ["gemini_"],
+    "connectionKeys": ["gemini"]
   }
 }
