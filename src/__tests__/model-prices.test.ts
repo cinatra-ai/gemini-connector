@@ -52,6 +52,15 @@ describe("readPricing: the prices this connector states", () => {
     );
   });
 
+  it("states no text rate: the only token rate is the prompt rate of a per-image entry", () => {
+    for (const entry of statedPrices()()) {
+      expect(entry.outputPerMillion).toBeUndefined();
+      expect(entry.cachedInputPerMillion).toBeUndefined();
+      expect(entry.batchMultiplier).toBeUndefined();
+      if (entry.inputPerMillion !== undefined) expect(entry.perImageUsd).toBeDefined();
+    }
+  });
+
   it("states only models the connector calls", () => {
     // The image model is the one `generateImage` addresses and reports to core.
     for (const { model } of statedPrices()()) expect(model).toBe(DEFAULT_GEMINI_IMAGE_MODEL);
