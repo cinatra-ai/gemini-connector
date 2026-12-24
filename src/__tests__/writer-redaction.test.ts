@@ -31,7 +31,6 @@ function wireDeps(opts: { loggingEnabled?: boolean; developmentMode: boolean }) 
     writeConnectorConfigToDatabase: (key, value) => {
       CONFIG[key] = value;
     },
-    buildAppMcpSelfClientHeaders: () => ({}),
     isAppDevelopmentMode: () => opts.developmentMode,
     nango: {} as never,
     captureLog: async (channel, entry) => {

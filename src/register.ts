@@ -3,7 +3,7 @@
 // Transport-registration cutover: the host no longer statically imports `registerGeminiConnector` — this
 // entry binds the connector's host deps AT ACTIVATION by adapting the
 // per-concern host services published in the capability registry
-// (`@cinatra-ai/host:connector-config`, `@cinatra-ai/host:mcp-self-client`)
+// (`@cinatra-ai/host:connector-config`, `@cinatra-ai/host:runtime-mode`)
 // plus the connector-authored `nango-system` surface (the legacy
 // `@cinatra-ai/host:nango-connection-storage` adapter id is retired —
 // cinatra#151 Stage 3). Every adapter field resolves the host service LAZILY
@@ -16,7 +16,6 @@
 import type {
   ExtensionHostContext,
   HostConnectorConfigService,
-  HostMcpSelfClientService,
   NangoSystemSurface,
   LlmProviderAdapterSurface,
 } from "@cinatra-ai/sdk-extensions";
@@ -70,8 +69,6 @@ function hostService<T>(ctx: ExtensionHostContext, capability: string): T {
 export function register(ctx: ExtensionHostContext): void {
   const config = () =>
     hostService<HostConnectorConfigService>(ctx, "@cinatra-ai/host:connector-config");
-  const selfClient = () =>
-    hostService<HostMcpSelfClientService>(ctx, "@cinatra-ai/host:mcp-self-client");
   const runtimeMode = () =>
     hostService<HostRuntimeModeShape>(ctx, "@cinatra-ai/host:runtime-mode");
   // The connector-authored nango-system surface (registered by the nango
@@ -93,7 +90,6 @@ export function register(ctx: ExtensionHostContext): void {
       config().read(connectorId, fallback),
     writeConnectorConfigToDatabase: (connectorId, value) =>
       config().write(connectorId, value),
-    buildAppMcpSelfClientHeaders: () => selfClient().buildHeaders(),
     // Resolved LAZILY at call time (probe-safe): gates the dev-only default-on
     // for request/response body logging.
     isAppDevelopmentMode: () => runtimeMode().isDevelopment(),
@@ -153,8 +149,8 @@ export function register(ctx: ExtensionHostContext): void {
       logDirectory: ctx.logger.captureDirectory?.(GEMINI_LOG_CAPTURE_CHANNEL) ?? "",
       // LLM provider adapter cutover (cinatra#151 Stage 2): the host's
       // packages/llm Gemini adapter resolves these at call time instead of
-      // value-importing the package. `buildRequestHeaders` carries the
-      // host self-client headers (via the deps bound above); `writeLogFile`
+      // value-importing the package. `buildRequestHeaders` returns only
+      // the headers the provider needs plus the caller's own; `writeLogFile`
       // keeps the connector's logging-enabled check + redaction.
       buildRequestHeaders: (input: {
         apiKey?: string;
