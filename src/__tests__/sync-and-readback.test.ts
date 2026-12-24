@@ -66,7 +66,6 @@ beforeEach(() => {
     writeConnectorConfigToDatabase: (key: string, value: unknown) => {
       CONFIG_STORE[key] = value;
     },
-    buildAppMcpSelfClientHeaders: () => ({}),
     isAppDevelopmentMode: () => false,
     captureLog: async () => {},
     captureLogDirectory: () => "/host-owned/gemini-api",

@@ -5,6 +5,9 @@ All notable changes to this connector are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+- Security: requests to Gemini no longer carry the `X-Cinatra-MCP-*` headers of the instance's own MCP client, which held its client id and client secret. Gemini never needed them. The connector no longer resolves the host service that builds them. A client secret stored on an instance while an earlier version was in use counts as known to the provider.
+
 ## 0.1.7
 - Added: the provider adapter states `attachmentInput`, the files a chat or agent attachment may hand to Gemini as a provider file: for models whose id starts with `gemini`, PDF, plain text, Markdown, CSV, JSON, image, audio and video files up to 100 MB, with the label `gemini_file_data`, a 47-hour reuse of an uploaded file and a file reference that is a URL. It equals the rule the host applies today, so behaviour does not change; a host below SDK ABI 2.11.0 does not read it and keeps its own rule.
 

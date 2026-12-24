@@ -5,8 +5,8 @@ import type { FunctionCall, FunctionDeclaration, Content, Part, ThinkingConfig }
 // header builder and telemetry log writer are the connector's OWN
 // `buildGeminiRequestHeaders` / `writeGeminiLogFile` (the host round-trip
 // through the `llm-provider-surface` capability is gone — the whole adapter is
-// connector-local now). Zero behavior change: the connector's self-client
-// headers, logging-enabled check + redaction still apply unchanged.
+// connector-local now). The connector's logging-enabled check + redaction still
+// apply unchanged.
 import { buildGeminiRequestHeaders, writeGeminiLogFile } from "../index";
 import type {
   LlmProviderAdapter,
@@ -134,8 +134,8 @@ const MAX_TOOL_RESULT_CHARS = 8000;
 // The adapter's request-header builder (`buildGeminiRequestHeaders`) and its
 // request/response log writer (`writeGeminiLogFile`) are the connector's OWN
 // functions (imported from `../index`) now that the adapter is connector-local
-// (llm-providers S4 — cinatra#1715): the self-client headers + logging-enabled
-// check + redaction all apply unchanged, and a missing `buildRequestHeaders`
+// (llm-providers S4 — cinatra#1715): the logging-enabled check + redaction
+// apply unchanged, and a missing `buildRequestHeaders`
 // still fails loud connector-side. The host round-trip through the
 // `llm-provider-surface` capability is gone. Connection resolution
 // (`getConfiguredGeminiAPIKey`) is likewise the connector's OWN function — the

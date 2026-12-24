@@ -133,7 +133,6 @@ export function buildGeminiRequestHeaders(input: {
   return {
     ...(input.contentType ? { "Content-Type": input.contentType } : {}),
     ...(input.apiKey ? { "x-goog-api-key": input.apiKey } : {}),
-    ...getGeminiDeps().buildAppMcpSelfClientHeaders(),
     ...(input.extraHeaders ?? {}),
   } satisfies Record<string, string>;
 }

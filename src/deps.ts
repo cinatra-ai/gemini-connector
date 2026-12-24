@@ -1,11 +1,11 @@
 // Host dependency injection for the gemini connector.
 //
 // Keeps the connector decoupled from host-internal modules (`@/lib/database`
-// connector-config, `@/lib/mcp-self-client`) AND from sibling extensions. The
-// host binds concrete impls at boot via `registerGeminiConnector(deps)`; runtime
-// functions resolve them via `getGeminiDeps()`. The Nango connection-storage
-// surface is delivered through `deps.nango` (host-sourced from the
-// nango-connector extension) so this connector carries NO non-SDK
+// connector-config) AND from sibling extensions. The host binds concrete impls
+// at boot via `registerGeminiConnector(deps)`; runtime functions resolve them
+// via `getGeminiDeps()`. The Nango connection-storage surface is delivered
+// through `deps.nango` (host-sourced from the nango-connector extension) so
+// this connector carries NO non-SDK
 // `@cinatra-ai/*` code dependency (SDK-only decouple).
 //
 // The deps slot is anchored on `globalThis` via a namespaced+versioned Symbol so
@@ -79,8 +79,6 @@ export interface GeminiConnectorDeps {
   readConnectorConfigFromDatabase: <T>(connectorId: string, fallback: T) => T;
   /** Write this connector's persisted settings. */
   writeConnectorConfigToDatabase: (connectorId: string, value: unknown) => void;
-  /** Auth headers for the in-app MCP self-client (the `@/lib/mcp-self-client` surface). */
-  buildAppMcpSelfClientHeaders: () => Record<string, string>;
   /** True in the app's development runtime mode (host `@/lib/runtime-mode`).
    *  Gates the dev-only default-on for request/response body logging: unset
    *  logging defaults OFF in production, ON in development. */
