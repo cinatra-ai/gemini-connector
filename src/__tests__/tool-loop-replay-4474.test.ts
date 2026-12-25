@@ -449,6 +449,8 @@ describe("cinatra#6978 — the effort of a call", () => {
       ["gemini-4-neon", [lookupTool]],
       ["models/gemini-3.5-flash-lite", [selfMcpTool]],
       ["gemini-helium", undefined],
+      ["gemini-flash-latest", undefined],
+      ["gemini-pro-latest", undefined],
     ] as Array<[string, LlmTool[] | undefined]>)(
       "sends medium to %s when the caller names no effort",
       async (model, tools) => {
@@ -470,9 +472,15 @@ describe("cinatra#6978 — the effort of a call", () => {
       expect(body.generationConfig).not.toHaveProperty("maxOutputTokens");
     });
 
-    it("sends the output limit a caller names as it is", async () => {
-      const body = await runners[path]("gemini-4-neon", undefined, undefined, 1234);
-      expect(body.generationConfig).toMatchObject({ maxOutputTokens: 1234 });
+    it.each([
+      ["gemini-4-neon", 1234, 65_536],
+      ["gemini-4-neon", 200_000, 65_536],
+      ["gemini-flash-latest", 1234, 65_536],
+      ["gemini-2.5-flash", 1234, 1234],
+      ["some-unknown-model", 1234, 1234],
+    ])("sends %s for an answer of %s tokens the limit %s", async (model, answer, limit) => {
+      const body = await runners[path](model, undefined, undefined, answer);
+      expect(body.generationConfig).toMatchObject({ maxOutputTokens: limit });
     });
 
     it.each([

@@ -30,10 +30,44 @@ let listReads: Array<string | null>;
 let requests: Array<{ path: string; body: Record<string, unknown> }>;
 /** How the connection service answers a request for the key. */
 let keyLookup: () => Promise<{ apiKey: string } | null>;
+/** What the connector has stored. */
+let settings: Record<string, unknown>;
+/** How Google answers a call to a model. */
+let answer: () => Response | Promise<Response>;
 let createAdapter: () => Promise<LlmProviderAdapter | null>;
+let uiAction: (id: string, input?: unknown) => Promise<unknown>;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const reply = (text: string | null, finishReason: string | null = "STOP", call = false) => ({
+  candidates: [
+    {
+      content: {
+        role: "model",
+        parts: [...(text ? [{ text }] : []), ...(call ? [{ functionCall: { name: "look", args: {} } }] : [])],
+      },
+      finishReason,
+    },
+  ],
+  usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 5 },
+});
+const sse = (...chunks: unknown[]) =>
+  new Response(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
+
+function listeners() {
+  return {
+    onStepStart: vi.fn(),
+    onStepEnd: vi.fn(),
+    onTextDelta: vi.fn(),
+    onToolCall: vi.fn(),
+    onToolResult: vi.fn(),
+    onUsageData: vi.fn(),
+    onError: vi.fn(),
+  };
+}
 
 const defaultModel = async () => (await createAdapter())!.defaultModel;
 const useKey = (apiKey: string) => {
@@ -50,18 +84,25 @@ function gate() {
 async function startProcess() {
   vi.resetModules();
   const { register } = await import("../register");
+  const actions: Record<string, (input: unknown) => Promise<unknown>> = {};
   const services: Record<string, unknown> = {
     "@cinatra-ai/host:connector-config": {
-      read: (_id: string, fallback: unknown) => fallback,
-      write: () => {
-        throw new Error("nothing about the model is stored");
+      read: () => settings,
+      write: (_id: string, value: Record<string, unknown>) => {
+        settings = JSON.parse(JSON.stringify(value));
       },
     },
     "@cinatra-ai/host:runtime-mode": { isDevelopment: () => false },
+    "@cinatra-ai/host:extension-action-guard": { require: async () => {} },
     "nango-system": {
       isNangoConfigured: () => true,
       getPrimarySavedNangoConnection: () => ({ providerConfigKey: "p", connectionId: "c" }),
       getNangoCredentials: () => keyLookup(),
+      providerConfigKeys: { gemini: "p" },
+      connectionIds: { gemini: "c" },
+      ensureNangoIntegration: async () => {},
+      importNangoConnection: async () => {},
+      saveNangoConnectionRecord: async () => {},
     },
   };
   register({
@@ -77,10 +118,13 @@ async function startProcess() {
     ui: {
       registerSetupSurface: () => {},
       registerSettingsSurface: () => {},
-      registerAction: () => {},
+      registerAction: (action: { id: string; handler: (input: unknown) => Promise<unknown> }) => {
+        actions[action.id] = action.handler;
+      },
     },
     logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
   } as never);
+  uiAction = (id, input = {}) => actions[id](input);
 }
 
 beforeEach(async () => {
@@ -90,21 +134,29 @@ beforeEach(async () => {
   listGate = Promise.resolve();
   listReads = [];
   requests = [];
+  settings = {};
+  answer = () => json(reply("ok"));
   useKey("made-up-key");
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const { pathname } = new URL(String(input));
     if (pathname.endsWith("/models")) {
-      const answer = listed;
+      const list = listed;
       listReads.push(new Headers(init?.headers).get("x-goog-api-key"));
       await new Promise<void>((resolve, reject) => {
         void listGate.then(resolve);
         init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
       });
-      if (answer === "unreadable") return json({ error: { code: 503, message: "made-up-key has no list" } }, 503);
-      return json({ models: answer.map((id) => ({ name: `models/${id}` })) });
+      if (list === "unreadable") return json({ error: { code: 503, message: "made-up-key has no list" } }, 503);
+      return json({
+        models: list.map((id) => ({
+          name: `models/${id}`,
+          displayName: `Name of ${id}`,
+          supportedGenerationMethods: [/embedding|answers/.test(id) ? "embedContent" : "generateContent"],
+        })),
+      });
     }
     requests.push({ path: pathname, body: JSON.parse(String(init?.body)) });
-    return json({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] } }] });
+    return answer();
   });
   await startProcess();
 });
@@ -272,6 +324,20 @@ describe("the default model of a call that names none", () => {
     expect(await defaultModel()).toBe("gemini-5-neon");
   });
 
+  it("is found by the read of the select too, which is the only one", async () => {
+    listed = "unreadable";
+    await defaultModel();
+    listed = [...LISTED, "gemini-9.1-neon"];
+    const { options } = (await uiAction("listModels")) as { options: Array<{ label: string }> };
+    expect(options[0].label).toBe("Latest (Name of gemini-9.1-neon)");
+    expect(await defaultModel()).toBe("gemini-9.1-neon");
+    expect(listReads).toHaveLength(2);
+    await startProcess();
+    await uiAction("listModels");
+    await defaultModel();
+    expect(listReads).toHaveLength(3);
+  });
+
   it("is not asked for without a key, or when the key lookup fails", async () => {
     keyLookup = async () => null;
     expect(await createAdapter()).toBeNull();
@@ -280,6 +346,225 @@ describe("the default model of a call that names none", () => {
     expect(listReads).toEqual([]);
     useKey("made-up-key");
     expect(await defaultModel()).toBe("gemini-4-neon");
+  });
+});
+
+describe("a chosen model", () => {
+  it("stays, and the list is not read", async () => {
+    settings = { defaultModel: "gemini-3.8-flash" };
+    expect(await defaultModel()).toBe("gemini-3.8-flash");
+    expect(listReads).toEqual([]);
+  });
+
+  it("ends when a person saves Latest, which the select offers first with its model", async () => {
+    settings = { defaultModel: "gemini-3-flash", loggingEnabled: true };
+    expect(await uiAction("currentConfig")).toEqual({ defaultModel: "gemini-3-flash" });
+    listed = [...LISTED, "gemini-embedding-2", "gemini-9-answers", "gemini-3-pro-image", "gemini-exp-1206", "gemma-4"];
+    const { options } = (await uiAction("listModels")) as { options: Array<{ value: string; label: string }> };
+    expect(options).toEqual([
+      { value: "latest", label: "Latest (Name of gemini-4-neon)" },
+      ...[
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-flash-latest",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-helium",
+      ].map((value) => ({ value, label: `Name of ${value}` })),
+      // The saved choice stays selectable although the key no longer lists it.
+      { value: "gemini-3-flash", label: "gemini-3-flash" },
+    ]);
+    expect(await uiAction("saveConnection", { defaultModel: "latest" })).toEqual({ banner: "saved" });
+    expect(settings).toEqual({ loggingEnabled: true });
+    expect(await uiAction("currentConfig")).toEqual({ defaultModel: "latest" });
+    expect(await defaultModel()).toBe("gemini-4-neon");
+  });
+
+  it("is what a person selects from the key's list, and nothing else", async () => {
+    expect(await uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).toEqual({ banner: "saved" });
+    expect(settings.defaultModel).toBe("gemini-3.8-flash");
+    expect(await uiAction("saveConnection", { defaultModel: "gemini-made-up" })).toEqual({
+      banner: "error",
+      message: expect.stringContaining("does not list"),
+    });
+    expect(settings.defaultModel).toBe("gemini-3.8-flash");
+  });
+
+  it("is kept by a save that does not change it, without a list", async () => {
+    settings = { defaultModel: "gemini-3.8-flash" };
+    listed = "unreadable";
+    expect(await uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).toEqual({ banner: "saved" });
+    expect(await uiAction("saveConnection", {})).toEqual({ banner: "saved" });
+    expect(settings.defaultModel).toBe("gemini-3.8-flash");
+    expect(listReads).toEqual([]);
+  });
+
+  it("is kept when a new key is saved", async () => {
+    settings = { defaultModel: "gemini-3.8-flash" };
+    useKey("other-made-up-key");
+    expect(await uiAction("saveConnection", { apiKey: "other-made-up-key" })).toEqual({ banner: "saved" });
+    expect(settings).toMatchObject({ defaultModel: "gemini-3.8-flash", lastSavedAt: expect.any(String) });
+  });
+
+  it("is not changed, and the page says so without Google's text, when the list cannot be read", async () => {
+    listed = "unreadable";
+    expect(await uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).toEqual({
+      banner: "error",
+      message: expect.stringContaining("could not be read"),
+    });
+    expect(settings).not.toHaveProperty("defaultModel");
+    await expect(uiAction("listModels")).rejects.toThrow(/^Google's model list could not be read\.$/);
+  });
+
+  it("is not made when the key is replaced while its list is read", async () => {
+    const { opened, open } = gate();
+    listGate = opened;
+    const saved = uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" });
+    await vi.waitFor(() => expect(listReads).toHaveLength(1));
+    useKey("other-made-up-key");
+    open();
+    expect(await saved).toEqual({ banner: "error", message: expect.stringContaining("replaced meanwhile") });
+    expect(settings).not.toHaveProperty("defaultModel");
+  });
+
+  it("cannot be made without a key", async () => {
+    keyLookup = async () => null;
+    expect(await uiAction("listModels")).toEqual({ options: [] });
+    expect(listReads).toEqual([]);
+  });
+});
+
+/** The three calls that answer with text, each with the default model. */
+const calls: Array<[string, (adapter: LlmProviderAdapter) => Promise<unknown>]> = [
+  ["a plain call", (adapter) => adapter.generate({ system: "s", prompt: "u" })],
+  [
+    "the media call",
+    (adapter) => adapter.generateFromMediaFile!({ system: "s", mediaFileUri: "https://f.example/files/f1", mimeType: "audio/wav" }),
+  ],
+  [
+    "a stream",
+    async (adapter) => {
+      const heard = listeners();
+      await adapter.stream({ system: "s", messages: [{ role: "user", content: "u" }], ...heard });
+      if (heard.onError.mock.calls.length > 0) throw heard.onError.mock.calls[0][0];
+    },
+  ],
+];
+
+describe.each(calls)("an error of %s", (_name, run) => {
+  const failure = async () => {
+    const adapter = (await createAdapter())!;
+    return run(adapter).then(
+      () => null,
+      (error: Error & { status?: number }) => error,
+    );
+  };
+
+  it.each([403, 429])("names the paid tier and the setup page when Google refuses the default model with %s", async (status) => {
+    answer = () => json({ error: { code: status, message: "no quota for made-up-key" } }, status);
+    const error = (await failure())!;
+    expect(error.message).toMatch(/"gemini-4-neon".*paid tier only.*setup page of the Gemini connector/);
+    expect(error.message).toContain("no quota for [API key]");
+    expect(error.status).toBe(status);
+  });
+
+  it("does not name the tier for a default model of the free tier or for another refusal", async () => {
+    answer = () => json({ error: { code: 404, message: "gemini-4-neon is gone" } }, 404);
+    const gone = (await failure())!;
+    expect(gone.message).not.toContain("paid tier");
+    expect(gone).toMatchObject({ status: 404, message: expect.stringContaining("gemini-4-neon is gone") });
+    answer = () => json({ error: { code: 429, message: "too many" } }, 429);
+    // A model the caller names is not cured by another default model.
+    const named = (await createAdapter())!.generate({ system: "s", prompt: "u", model: "gemini-4-carbon" });
+    await expect(named).rejects.toThrow(/^((?!paid tier)[^])*$/);
+    settings = { defaultModel: "gemini-3.8-flash" };
+    expect((await failure())!.message).not.toContain("paid tier");
+  });
+
+  it("never holds the key, also when the key cannot be sent", async () => {
+    settings = { defaultModel: "gemini-3.8-flash" };
+    useKey("made-up-key\nsecond line");
+    const error = (await failure())!;
+    expect(error).toBeInstanceOf(Error);
+    expect(`${error.message} ${error.stack} ${String(error.cause)}`).not.toMatch(/made-up-key|second line/);
+    expect(requests).toEqual([]);
+  });
+});
+
+it("an error in the middle of a stream reads the same", async () => {
+  answer = () => new Response(JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "for made-up-key" } }));
+  const heard = listeners();
+  await (await createAdapter())!.stream({ system: "s", messages: [{ role: "user", content: "u" }], ...heard });
+  const [error] = heard.onError.mock.calls[0];
+  expect(error).toMatchObject({ status: 429, message: expect.stringContaining("paid tier only") });
+  expect(error.message).not.toContain("made-up-key");
+});
+
+describe("an answer that did not end by itself", () => {
+  const execute = vi.fn(async () => ({}));
+  const tools = [{ name: "look", description: "d", parameters: { type: "object" }, execute }] as never;
+  beforeEach(() => execute.mockClear());
+
+  it.each(["MAX_TOKENS", "SAFETY", "A_LATER_REASON"])("is reported by a plain call and by the media call: %s", async (reason) => {
+    answer = () => json(reply("half", reason));
+    const adapter = (await createAdapter())!;
+    for (const [, run] of calls.slice(0, 2)) {
+      expect(await run(adapter)).toMatchObject({ text: "half", status: "incomplete", incompleteReason: reason });
+    }
+  });
+
+  it("is reported when Google blocked the prompt", async () => {
+    answer = () => json({ promptFeedback: { blockReason: "PROHIBITED_CONTENT" } });
+    expect(await (await createAdapter())!.generate({ system: "s", prompt: "u" })).toMatchObject({
+      text: null,
+      status: "incomplete",
+      incompleteReason: "PROHIBITED_CONTENT",
+    });
+  });
+
+  it("ends a stream with an error after its text and usage, and runs no tool", async () => {
+    answer = () => sse(reply("ha", null), reply("lf", "MAX_TOKENS", true), { usageMetadata: { candidatesTokenCount: 5 } });
+    const heard = listeners();
+    await (await createAdapter())!.stream({ system: "s", messages: [{ role: "user", content: "u" }], tools, ...heard });
+    expect(heard.onTextDelta.mock.calls).toEqual([["ha"], ["lf"]]);
+    expect(heard.onError.mock.calls.map(([error]) => error.message)).toEqual([expect.stringContaining("MAX_TOKENS")]);
+    expect(heard.onUsageData).toHaveBeenCalledWith(expect.objectContaining({ outputTokens: 5 }));
+    expect(execute).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+  });
+
+  it("runs no tool in a plain call", async () => {
+    answer = () => json(reply(null, "MALFORMED_FUNCTION_CALL", true));
+    const result = await (await createAdapter())!.generate({ system: "s", prompt: "u", tools, maxSteps: 3 });
+    expect(result).toMatchObject({ text: null, status: "incomplete" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+  });
+
+  it("is not what a complete answer is taken for", async () => {
+    const adapter = (await createAdapter())!;
+    expect(await adapter.generate({ system: "s", prompt: "u" })).toMatchObject({
+      status: "completed",
+      incompleteReason: null,
+    });
+    answer = () => sse(reply("ok"));
+    const heard = listeners();
+    await adapter.stream({ system: "s", messages: [{ role: "user", content: "u" }], ...heard });
+    expect(heard.onError).not.toHaveBeenCalled();
+  });
+
+  it("has no text of an earlier step in a JSON format", async () => {
+    answer = () => json(requests.length === 1 ? reply("I look first.", "STOP", true) : reply(null, "SAFETY"));
+    const result = await (await createAdapter())!.generate({
+      system: "s",
+      prompt: "u",
+      outputSchema: { type: "object" },
+      tools,
+      maxSteps: 2,
+    });
+    expect(result).toMatchObject({ text: null, status: "incomplete", incompleteReason: "SAFETY" });
+    expect(requests).toHaveLength(2);
   });
 });
 

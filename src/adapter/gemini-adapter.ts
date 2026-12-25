@@ -1,5 +1,5 @@
 import { GoogleGenAI, FileState, ThinkingLevel } from "@google/genai";
-import type { FunctionCall, FunctionDeclaration, Content, Part, ThinkingConfig } from "@google/genai";
+import type { FunctionCall, FunctionDeclaration, GenerateContentResponse, Content, Part, ThinkingConfig } from "@google/genai";
 // LLM provider adapter relocation (llm-providers S4 — cinatra#1715): the Gemini
 // request-translation adapter now lives IN the gemini-connector. Its request-
 // header builder and telemetry log writer are the connector's OWN
@@ -40,6 +40,8 @@ import { SANDBOX_EXECUTE_TOOL_NAME } from "./adapter-floor";
 import {
   DECLARED_DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_EFFORT,
+  needsPaidTier,
+  outputLimitFor,
   takesThinkingLevel,
   type GeminiEffort,
 } from "../model-rules";
@@ -303,11 +305,8 @@ function geminiToolsConfig(
     : {};
 }
 
-// `maxOutputTokens` is sent only when the caller names a limit (cinatra#6978):
-// Google counts the thinking of a Gemini 4 model toward it, so a small limit of
-// this connector's own would end an answer before its first word. Without one
-// the model's own limit applies.
-// https://aistudio.google.com/docs/whats-new-gemini-4-neon, read on 2026-12-25.
+// `maxOutputTokens` is sent only when the caller names a limit (cinatra#6978, see
+// `outputLimitFor`). Without one the model's own limit applies.
 
 const THINKING_LEVELS: Record<GeminiEffort, ThinkingLevel> = {
   low: ThinkingLevel.LOW,
@@ -426,6 +425,46 @@ function extractGeminiUsage(usageMetadata: unknown): LlmUsageData | undefined {
 // Provider adapter
 // ---------------------------------------------------------------------------
 
+type Ending = { status: LlmResponse["status"]; incompleteReason: string | null };
+
+/**
+ * How an answer ended (cinatra#6978). STOP is the one regular end, also before a tool
+ * call; every other reason, and a prompt Google blocked, leaves the answer unfinished
+ * or without a word. An answer that names no reason says nothing about its end.
+ *
+ * https://aistudio.google.com/api-reference/generate-content, read on 2026-12-25.
+ */
+function endingOf(response: GenerateContentResponse | undefined): Ending {
+  const reason: string | undefined =
+    response?.candidates?.[0]?.finishReason ?? response?.promptFeedback?.blockReason;
+  if (!reason) return { status: null, incompleteReason: null };
+  return reason === "STOP"
+    ? { status: "completed", incompleteReason: null }
+    : { status: "incomplete", incompleteReason: reason };
+}
+
+/**
+ * The error of a call as a person may read it (cinatra#6978): never with the key in it,
+ * which the message of a rejected request header or of Google can quote. When Google
+ * refuses the default model and offers it on its paid tier only, the error says so and
+ * where to choose another one. Google does not document which error a key of the free
+ * tier gets, so the sentence names the tier as a condition.
+ */
+function readableError(error: unknown, apiKey: string, model: string, defaultModel: string): unknown {
+  if (!(error instanceof Error)) return error;
+  const { status } = error as { status?: unknown };
+  let message = error.message.split(apiKey).join("[API key]");
+  if (model === defaultModel && needsPaidTier(model) && (status === 403 || status === 429)) {
+    message =
+      `Google refused the model "${model}" for this API key (HTTP ${status}) and offers it on its paid tier only: ` +
+      `for a key of the free tier, choose another default model on the setup page of the Gemini connector. ${message}`;
+  }
+  if (message === error.message) return error;
+  const readable = new Error(message);
+  readable.name = error.name;
+  return Object.assign(readable, typeof status === "number" ? { status } : {});
+}
+
 /** `defaultModel` serves every call that names no model; `createAdapter()` in
  *  `../register.ts` passes the latest model of the connector's class. */
 export function createGeminiProviderAdapter(
@@ -433,6 +472,9 @@ export function createGeminiProviderAdapter(
   defaultModel: string = DECLARED_DEFAULT_GEMINI_MODEL,
 ): LlmProviderAdapter {
   const client = createClient(apiKey);
+  const refuse = (model: string) => (error: unknown) => {
+    throw readableError(error, apiKey, model, defaultModel);
+  };
 
   return {
     provider: "gemini",
@@ -485,7 +527,7 @@ export function createGeminiProviderAdapter(
           contents,
           config: {
             systemInstruction: input.system,
-            maxOutputTokens: input.maxTokens,
+            maxOutputTokens: outputLimitFor(resolvedModel, input.maxTokens),
             responseMimeType: input.outputSchema ? "application/json" : undefined,
             responseJsonSchema: input.outputSchema,
             ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
@@ -500,14 +542,14 @@ export function createGeminiProviderAdapter(
           contents,
           config: {
             systemInstruction: input.system,
-            maxOutputTokens: input.maxTokens,
+            maxOutputTokens: outputLimitFor(resolvedModel, input.maxTokens),
             responseMimeType: input.outputSchema ? "application/json" : undefined,
             responseJsonSchema: input.outputSchema,
             abortSignal: input.signal,
             ...geminiToolsConfig(toolDefs),
             ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
           },
-        });
+        }).catch(refuse(resolvedModel));
 
         await writeGeminiLogFile({
           label: `${logLabel}-step-${step + 1}`,
@@ -518,13 +560,14 @@ export function createGeminiProviderAdapter(
           },
         });
 
-        if (response.text) {
-          finalText = response.text;
+        // An answer in a JSON format is never the text of an earlier step.
+        if (response.text || input.outputSchema) {
+          finalText = response.text || null;
         }
 
-        // Check for function calls
+        // Check for function calls. One in an unfinished answer does not run.
         const functionCalls = response.functionCalls;
-        if (!functionCalls || functionCalls.length === 0) {
+        if (!functionCalls || functionCalls.length === 0 || endingOf(response).incompleteReason) {
           break;
         }
 
@@ -606,8 +649,7 @@ export function createGeminiProviderAdapter(
 
       return {
         text: finalText,
-        status: null,
-        incompleteReason: null,
+        ...endingOf(response),
         rawBody: JSON.stringify({ text: finalText }),
         usage: extractGeminiUsage(response?.usageMetadata),
         model: response?.modelVersion ?? resolvedModel,
@@ -653,14 +695,15 @@ export function createGeminiProviderAdapter(
           contents,
           config: {
             systemInstruction: input.system,
-            maxOutputTokens: input.maxTokens,
+            maxOutputTokens: outputLimitFor(resolvedModel, input.maxTokens),
             abortSignal: input.signal,
             ...geminiToolsConfig(toolDefs),
             ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
           },
-        });
+        }).catch(refuse(resolvedModel));
 
         let fullText = "";
+        let incompleteReason: string | null = null;
         const functionCalls: Array<{ id?: string; name: string; args: Record<string, unknown> }> = [];
         // Every part of every chunk, in arrival order: the model turn is sent
         // back from these (cinatra#4474), so a signature on any chunk — a
@@ -670,6 +713,7 @@ export function createGeminiProviderAdapter(
 
         try {
           for await (const chunk of response) {
+            incompleteReason = endingOf(chunk).incompleteReason ?? incompleteReason;
             const text = chunk.text;
             if (text) {
               fullText += text;
@@ -698,7 +742,8 @@ export function createGeminiProviderAdapter(
             }
           }
         } catch (error) {
-          input.onError(error instanceof Error ? error : new Error("Gemini stream failed"));
+          const readable = readableError(error, apiKey, resolvedModel, defaultModel);
+          input.onError(readable instanceof Error ? readable : new Error("Gemini stream failed"));
           break;
         }
 
@@ -710,11 +755,14 @@ export function createGeminiProviderAdapter(
 
         input.onStepEnd(step + 1);
 
-        if (functionCalls.length === 0) {
+        if (functionCalls.length === 0 || incompleteReason) {
           if (input.onUsageData) {
             const usage = extractGeminiUsage(lastUsageMetadata);
             // usage may be undefined if usageMetadata was null on all chunks (Gemini 2.5 Pro known issue)
             if (usage) input.onUsageData(usage);
+          }
+          if (incompleteReason) {
+            input.onError(new Error(`Gemini ended the answer before it was complete (${incompleteReason}).`));
           }
           break;
         }
@@ -820,7 +868,7 @@ export function createGeminiProviderAdapter(
           displayName: input.filename,
           mimeType: input.mimeType,
         },
-      });
+      }).catch(refuse(""));
 
       // The Gemini Files API returns BOTH a resource `name` (`files/<id>`) and a request
       // `uri` (`https://…/v1beta/files/<id>`). A `fileData.fileUri` part
@@ -951,7 +999,7 @@ export function createGeminiProviderAdapter(
           },
         ],
         config: geminiThinkingConfig(resolvedModel),
-      });
+      }).catch(refuse(resolvedModel));
 
       // Extract usage metadata so the media
       // branch emits non-zero token counts to cinatra.usage_events.
@@ -968,8 +1016,7 @@ export function createGeminiProviderAdapter(
 
       return {
         text: response.text ?? null,
-        status: null,
-        incompleteReason: null,
+        ...endingOf(response),
         usage: mediaUsage,
         rawBody: JSON.stringify({
           text: response.text ?? null,
@@ -1016,7 +1063,7 @@ export function createGeminiProviderAdapter(
             aspectRatio: "16:9",
           } as Record<string, unknown>,
         } as Record<string, unknown>,
-      });
+      }).catch(refuse(imageModel));
 
       // Collect every inline IMAGE the response carried, then return the first.
       //

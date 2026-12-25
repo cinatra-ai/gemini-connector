@@ -50,13 +50,28 @@ export function newestNeonModel(modelIds: readonly string[]): string | null {
 const OTHER_VARIANT = /image|tts|live|audio|embedding|robotics|computer-use/;
 
 /**
+ * Whether `model` is a text model of Gemini 3 or later, all of which think.
+ * `gemini-helium` carries no version. A moving alias such as `gemini-flash-latest`
+ * "points to the latest release for a specific model variation", and the latest
+ * release of each one is of Gemini 3 or later. Google also documents thinking for
+ * Gemini 2.5, in another form that this connector does not send.
+ *
+ * https://aistudio.google.com/docs/models, read on 2026-12-25.
+ */
+function isThinkingModel(id: string): boolean {
+  if (OTHER_VARIANT.test(id)) return false;
+  if (id === "gemini-helium" || /^gemini-(pro|flash|flash-lite)-latest$/.test(id)) return true;
+  const version = /^gemini-(\d+)(?:\.\d+)?-/.exec(id);
+  return version !== null && Number(version[1]) >= 3;
+}
+
+/**
  * Whether Google documents the thinking level `effort` for `model`.
  *
  * A model before Gemini 3 answers a thinking level with an error, and
  * `gemini-3-pro-preview` takes low and high only. Every other text model from
- * Gemini 3 on takes low, medium and high, `gemini-helium` included, whose id
- * carries no version. Neon thinks at high when no level is sent. An id this rule
- * cannot place gets no level.
+ * Gemini 3 on takes low, medium and high. Neon thinks at high when no level is
+ * sent. An id this rule cannot place gets no level.
  *
  * https://aistudio.google.com/docs/thinking and `ThinkingConfig` on
  * https://aistudio.google.com/api-reference/generate-content, read on
@@ -64,9 +79,45 @@ const OTHER_VARIANT = /image|tts|live|audio|embedding|robotics|computer-use/;
  */
 export function takesThinkingLevel(model: string, effort: GeminiEffort): boolean {
   const id = model.replace(/^models\//, "");
-  if (OTHER_VARIANT.test(id)) return false;
-  if (id === "gemini-helium") return true;
   if (id === "gemini-3-pro-preview") return effort !== "medium";
-  const version = /^gemini-(\d+)(?:\.\d+)?-/.exec(id);
-  return version !== null && Number(version[1]) >= 3;
+  return isThinkingModel(id);
 }
+
+/**
+ * The longest answer of the models that think, the thinking included. Google calls
+ * 8,192 a low cap and names no smaller reserve for the thinking: "Remove hardcoded
+ * low caps (such as 8,192) or raise `max_output_tokens` to 65,536."
+ *
+ * https://aistudio.google.com/docs/whats-new-gemini-4-neon and the pages of
+ * gemini-3.5-flash, gemini-3.8-flash, gemini-4-carbon and gemini-helium below
+ * https://aistudio.google.com/docs/models, read on 2026-12-25.
+ */
+export const MAX_OUTPUT_TOKENS = 65_536;
+
+/**
+ * The output limit to send for a caller's limit, which means the answer. A model
+ * that thinks gets its own maximum, because Google counts the thinking toward the
+ * limit. Every other model gets the caller's limit unchanged.
+ */
+export function outputLimitFor(model: string, answerLimit: number | undefined): number | undefined {
+  if (answerLimit === undefined) return undefined;
+  return isThinkingModel(model.replace(/^models\//, "")) ? MAX_OUTPUT_TOKENS : answerLimit;
+}
+
+/**
+ * Whether Google offers `model` on its paid tier only: the Neon and Carbon lines.
+ *
+ * https://aistudio.google.com/docs/pricing, read on 2026-12-25.
+ */
+export function needsPaidTier(model: string): boolean {
+  return /^gemini-\d+(?:\.\d+)?-(?:neon|carbon)$/.test(model);
+}
+
+/** Whether the setup page offers `model` as the default one: a Gemini text model
+ *  that is no preview and no experiment. */
+export function isSelectableModel(model: string): boolean {
+  return /^gemini-/.test(model) && !OTHER_VARIANT.test(model) && !/preview|(?:^|-)exp(?:-|$)/.test(model);
+}
+
+/** The value the setup page's select sends for "no model chosen". */
+export const LATEST_MODEL_OPTION = "latest";

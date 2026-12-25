@@ -82,6 +82,7 @@
     "uiSurface": "schema-config",
     "configSchema": {
       "title": "Gemini",
+      "hydrateAction": "currentConfig",
       "description": "Connect a Google Gemini API key so Gemini-powered agents and workflows can run. The key is stored securely via the connection service.",
       "fields": [
         {
@@ -104,6 +105,15 @@
           "key": "apiKey",
           "label": "Gemini API key",
           "description": "Create a key in Google AI Studio. Write-only — the stored value is never shown again."
+        },
+        {
+          "kind": "dynamic-select-options",
+          "key": "defaultModel",
+          "label": "Default model",
+          "optionsAction": "listModels",
+          "defaultValue": "latest",
+          "placeholder": "Save a working key first, then choose the default model.",
+          "description": "The default Gemini model agents use unless an agent overrides it. Google offers Neon on its paid tier only; a key on the free tier needs another model."
         },
         {
           "kind": "named-action",

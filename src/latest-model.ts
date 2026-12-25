@@ -20,6 +20,42 @@ type Latest = {
 
 const latestByKey = new Map<string, Latest>();
 
+function latestFor(apiKey: string): Latest {
+  let latest = latestByKey.get(apiKey);
+  if (!latest) {
+    latest = { model: DECLARED_DEFAULT_GEMINI_MODEL, readAt: null, reading: null };
+    latestByKey.set(apiKey, latest);
+  }
+  return latest;
+}
+
+export type ListedGeminiModel = { id: string; name: string };
+
+/** The models this key can use for text, as Google lists them. Whoever reads the
+ *  list, the latest model of the key comes from it from then on. */
+export async function listGeminiModels(apiKey: string): Promise<ListedGeminiModel[]> {
+  const pager = await new GoogleGenAI({ apiKey }).models.list({
+    config: { pageSize: 1000, abortSignal: AbortSignal.timeout(READ_TIMEOUT_MS) },
+  });
+  const models: ListedGeminiModel[] = [];
+  for await (const { name, displayName, supportedActions } of pager) {
+    if (!name || (supportedActions && !supportedActions.includes("generateContent"))) continue;
+    const id = name.replace(/^models\//, "");
+    models.push({ id, name: displayName || id });
+  }
+  const latest = latestFor(apiKey);
+  const newest = newestNeonModel(models.map(({ id }) => id));
+  if (newest) {
+    latest.model = newest;
+  } else {
+    console.warn(
+      "[gemini-connector] no model in Google's list belongs to the default class; the last known one stays.",
+    );
+  }
+  latest.readAt = performance.now();
+  return models;
+}
+
 /** What the log says about a failed read: the HTTP status or the kind of error. Never
  *  its message, which can quote the key. */
 function failureClass(error: unknown): string {
@@ -28,48 +64,26 @@ function failureClass(error: unknown): string {
   return error instanceof Error ? error.name : "unknown error";
 }
 
-async function readNewestListed(apiKey: string): Promise<string | null> {
-  try {
-    const client = new GoogleGenAI({ apiKey });
-    const pager = await client.models.list({
-      config: { pageSize: 1000, abortSignal: AbortSignal.timeout(READ_TIMEOUT_MS) },
-    });
-    const ids: string[] = [];
-    for await (const model of pager) {
-      if (model.name) ids.push(model.name.replace(/^models\//, ""));
-    }
-    const newest = newestNeonModel(ids);
-    if (!newest) {
-      console.warn(
-        "[gemini-connector] no model in Google's list belongs to the default class; the last known one stays.",
-      );
-    }
-    return newest;
-  } catch (error) {
-    console.warn(
-      "[gemini-connector] Google's model list could not be read; the last known latest model stays:",
-      failureClass(error),
-    );
-    return null;
-  }
-}
-
 /** The latest model for this key. The first call of the process and then one call
  *  a day read the list. Never throws. */
 export async function latestGeminiModel(apiKey: string): Promise<string> {
-  let latest = latestByKey.get(apiKey);
-  if (!latest) {
-    latest = { model: DECLARED_DEFAULT_GEMINI_MODEL, readAt: null, reading: null };
-    latestByKey.set(apiKey, latest);
+  const latest = latestFor(apiKey);
+  if (!latest.reading && (latest.readAt === null || performance.now() - latest.readAt >= READ_INTERVAL_MS)) {
+    latest.reading = listGeminiModels(apiKey)
+      .then(
+        () => {},
+        (error) => {
+          latest.readAt = performance.now();
+          console.warn(
+            "[gemini-connector] Google's model list could not be read; the last known latest model stays:",
+            failureClass(error),
+          );
+        },
+      )
+      .finally(() => {
+        latest.reading = null;
+      });
   }
-  const entry = latest;
-  if (!entry.reading && (entry.readAt === null || performance.now() - entry.readAt >= READ_INTERVAL_MS)) {
-    entry.reading = readNewestListed(apiKey).then((newest) => {
-      if (newest) entry.model = newest;
-      entry.readAt = performance.now();
-      entry.reading = null;
-    });
-  }
-  await entry.reading;
-  return entry.model;
+  await latest.reading;
+  return latest.model;
 }

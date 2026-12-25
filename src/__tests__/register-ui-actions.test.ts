@@ -95,7 +95,7 @@ describe("gemini-connector register(ctx) — schema-config named actions", () =>
     const { ctx, uiActions } = makeCtx({});
     register(ctx);
     expect(uiActions.map((a) => a.id).sort()).toEqual(
-      ["clearConnection", "connectionServiceReady", "connectionStatus", "saveConnection"].sort(),
+      ["clearConnection", "connectionServiceReady", "connectionStatus", "currentConfig", "listModels", "saveConnection"].sort(),
     );
   });
 
