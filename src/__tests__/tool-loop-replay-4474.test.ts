@@ -409,15 +409,17 @@ describe("cinatra#6978 — the effort of a call", () => {
     model: string,
     tools: LlmTool[] | undefined,
     reasoningEffort?: "low" | "medium" | "high",
+    maxTokens?: number,
   ) => {
     generateReplies = [[{ text: "hello" }]];
-    await adapter().generate({ model, system: "S", prompt: "hi", tools, reasoningEffort });
+    await adapter().generate({ model, system: "S", prompt: "hi", tools, reasoningEffort, maxTokens });
     return bodies[0];
   };
   const runStream = async (
     model: string,
     tools: LlmTool[] | undefined,
     reasoningEffort?: "low" | "medium" | "high",
+    maxTokens?: number,
   ) => {
     streamReplies = [[[{ text: "hello" }]]];
     await adapter().stream({
@@ -426,6 +428,7 @@ describe("cinatra#6978 — the effort of a call", () => {
       messages: [{ role: "user", content: "hi" }],
       tools,
       reasoningEffort,
+      maxTokens,
       maxSteps: 1,
       onTextDelta: () => {},
       onToolCall: () => {},
@@ -465,6 +468,11 @@ describe("cinatra#6978 — the effort of a call", () => {
     it("sends no output limit of its own, which thinking would count toward", async () => {
       const body = await runners[path]("gemini-4-neon", undefined);
       expect(body.generationConfig).not.toHaveProperty("maxOutputTokens");
+    });
+
+    it("sends the output limit a caller names as it is", async () => {
+      const body = await runners[path]("gemini-4-neon", undefined, undefined, 1234);
+      expect(body.generationConfig).toMatchObject({ maxOutputTokens: 1234 });
     });
 
     it.each([

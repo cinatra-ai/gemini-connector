@@ -25,6 +25,11 @@ const LISTED = [
 ];
 
 let listed: string[] | "unreadable";
+/** A list read waits for this, so a test can change the connection meanwhile. */
+let listGate: Promise<void>;
+let savedKey: string | null;
+/** What the store refuses: the operation and the start of the row's name. */
+let refused: Array<["read" | "write" | "delete", string]>;
 let listReads: number;
 let requests: Array<{ path: string; body: Record<string, unknown> }>;
 let rows: Map<string, unknown>;
@@ -35,11 +40,17 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const defaultModel = async () => (await createAdapter())!.defaultModel;
+const save = (apiKey: string) => actions.get("saveConnection")!({ apiKey });
+const storedModels = () =>
+  [...rows].filter(([row]) => row.startsWith("gemini-latest-model:")).map(([, model]) => model);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-25T08:00:00Z") });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   listed = LISTED;
+  listGate = Promise.resolve();
+  savedKey = "made-up-key";
+  refused = [];
   listReads = 0;
   requests = [];
   rows = new Map();
@@ -48,28 +59,49 @@ beforeEach(() => {
     const { pathname } = new URL(String(input));
     if (pathname.endsWith("/models")) {
       listReads += 1;
-      if (listed === "unreadable") return json({ error: { code: 403, message: "no list" } }, 403);
-      return json({ models: listed.map((id) => ({ name: `models/${id}` })) });
+      const answer = listed;
+      await listGate;
+      if (answer === "unreadable") return json({ error: { code: 403, message: "no list" } }, 403);
+      return json({ models: answer.map((id) => ({ name: `models/${id}` })) });
     }
     requests.push({ path: pathname, body: JSON.parse(String(init?.body)) });
     return json({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] } }] });
   });
 
+  const store = (operation: "read" | "write" | "delete", id: string) => {
+    if (refused.some(([op, row]) => op === operation && id.startsWith(row))) {
+      throw new Error(`the store refuses to ${operation}`);
+    }
+  };
   const services: Record<string, unknown> = {
     "@cinatra-ai/host:connector-config": {
-      read: (id: string, fallback: unknown) => (rows.has(id) ? rows.get(id) : fallback),
-      write: (id: string, value: unknown) => void rows.set(id, value),
+      read: (id: string, fallback: unknown) => {
+        store("read", id);
+        return rows.has(id) ? rows.get(id) : fallback;
+      },
+      write: (id: string, value: unknown) => {
+        store("write", id);
+        rows.set(id, value);
+      },
+      delete: (id: string) => {
+        store("delete", id);
+        rows.delete(id);
+      },
     },
     "@cinatra-ai/host:runtime-mode": { isDevelopment: () => false },
     "@cinatra-ai/host:extension-action-guard": { require: async () => {} },
     "nango-system": {
       isNangoConfigured: () => true,
       getPrimarySavedNangoConnection: () => ({ providerConfigKey: "p", connectionId: "c" }),
-      getNangoCredentials: async () => ({ apiKey: "made-up-key" }),
+      getNangoCredentials: async () => (savedKey ? { apiKey: savedKey } : null),
       ensureNangoIntegration: async () => ({}),
-      importNangoConnection: async () => ({}),
+      importNangoConnection: async (input: { credentials: { apiKey: string } }) => {
+        savedKey = input.credentials.apiKey;
+      },
       saveNangoConnectionRecord: async () => ({}),
-      deleteNangoConnection: async () => ({}),
+      deleteNangoConnection: async () => {
+        savedKey = null;
+      },
       clearNangoConnectionRecords: async () => ({}),
       providerConfigKeys: { gemini: "p" },
       connectionIds: { gemini: "c" },
@@ -171,12 +203,15 @@ describe("the default model of a call that names none", () => {
   it("is read anew when a key is saved, and forgotten when the connection is cleared", async () => {
     await defaultModel();
     listed = [...LISTED, "gemini-9.1-neon"];
-    await actions.get("saveConnection")!({ apiKey: "made-up-key" });
+    await save("made-up-key");
     expect(await defaultModel()).toBe("gemini-9.1-neon");
     expect(listReads).toBe(2);
 
-    listed = "unreadable";
     await actions.get("clearConnection")!({});
+    expect(await createAdapter()).toBeNull();
+    expect(storedModels()).toEqual([]);
+    listed = "unreadable";
+    await save("made-up-key");
     expect(await defaultModel()).toBe(DECLARED_DEFAULT_GEMINI_MODEL);
   });
 
@@ -184,6 +219,129 @@ describe("the default model of a call that names none", () => {
     rows.set("gemini", { loggingEnabled: true });
     await defaultModel();
     expect(rows.get("gemini")).toEqual({ loggingEnabled: true });
+  });
+});
+
+describe("the stored answer belongs to one connection", () => {
+  /** Hold the list reads until the returned function is called. */
+  function holdLists() {
+    let release!: () => void;
+    listGate = new Promise((resolve) => (release = resolve));
+    return release;
+  }
+
+  it("a read that ends after another key was saved does not change the new connection", async () => {
+    listed = [...LISTED, "gemini-9.1-neon"];
+    const release = holdLists();
+    const late = defaultModel();
+    await vi.waitFor(() => expect(listReads).toBe(1));
+    listGate = Promise.resolve();
+    listed = [...LISTED, "gemini-5-neon"];
+    await save("other-made-up-key");
+    release();
+    expect(await late).toBe("gemini-9.1-neon");
+    expect(await defaultModel()).toBe("gemini-5-neon");
+    expect(listReads).toBe(2);
+  });
+
+  it("a read that ends after the connection was cleared leaves nothing for the next one", async () => {
+    listed = [...LISTED, "gemini-9.1-neon"];
+    const release = holdLists();
+    const late = defaultModel();
+    await vi.waitFor(() => expect(listReads).toBe(1));
+    await actions.get("clearConnection")!({});
+    release();
+    await late;
+    listed = "unreadable";
+    await save("other-made-up-key");
+    expect(await defaultModel()).toBe(DECLARED_DEFAULT_GEMINI_MODEL);
+  });
+
+  it("a second process that reads the list at the same time leaves the same model", async () => {
+    // Another instance of the module has its own reads under way, as another process does.
+    vi.resetModules();
+    const other = await import("../latest-model");
+    listed = [...LISTED, "gemini-9.1-neon"];
+    const release = holdLists();
+    const both = [defaultModel(), other.resolveLatestGeminiModel(async () => savedKey).then((c) => c!.model)];
+    await vi.waitFor(() => expect(listReads).toBe(2));
+    release();
+    expect(await Promise.all(both)).toEqual(["gemini-9.1-neon", "gemini-9.1-neon"]);
+    expect(storedModels()).toEqual(["gemini-9.1-neon"]);
+  });
+
+  it("a second process whose read fails does not remove the model the first one stored", async () => {
+    vi.resetModules();
+    const other = await import("../latest-model");
+    listed = "unreadable";
+    const release = holdLists();
+    const failing = other.resolveLatestGeminiModel(async () => savedKey);
+    await vi.waitFor(() => expect(listReads).toBe(1));
+    listGate = Promise.resolve();
+    listed = [...LISTED, "gemini-9.1-neon"];
+    await defaultModel();
+    release();
+    await failing;
+    expect(await defaultModel()).toBe("gemini-9.1-neon");
+  });
+});
+
+describe("a store that refuses", () => {
+  beforeEach(async () => {
+    listed = [...LISTED, "gemini-9.1-neon"];
+    await defaultModel();
+    vi.advanceTimersByTime(DAY_MS);
+  });
+
+  it.each(["gemini-model-list-connection", "gemini-latest-model", "gemini-model-list-read-at"])(
+    "to read %s: the declared model serves the call, nothing is read from Google or written",
+    async (row) => {
+      const before = new Map(rows);
+      listed = "unreadable";
+      refused = [["read", row]];
+      expect(await defaultModel()).toBe(DECLARED_DEFAULT_GEMINI_MODEL);
+      expect(listReads).toBe(1);
+      expect(rows).toEqual(before);
+      refused = [];
+      expect(await defaultModel()).toBe("gemini-9.1-neon");
+    },
+  );
+
+  it.each(["gemini-latest-model", "gemini-model-list-read-at"])(
+    "to write %s: the call uses the list's answer and the next call reads the list again",
+    async (row) => {
+      listed = [...LISTED, "gemini-9.2-neon"];
+      refused = [["write", row]];
+      expect(await defaultModel()).toBe("gemini-9.2-neon");
+      expect(await defaultModel()).toBe("gemini-9.2-neon");
+      expect(listReads).toBe(3);
+      refused = [];
+      expect(await defaultModel()).toBe("gemini-9.2-neon");
+      expect(storedModels()).toEqual(["gemini-9.2-neon"]);
+    },
+  );
+
+  it("to write while the list fails: the last known model stays stored", async () => {
+    listed = "unreadable";
+    refused = [["write", "gemini-"]];
+    expect(await defaultModel()).toBe("gemini-9.1-neon");
+    expect(storedModels()).toEqual(["gemini-9.1-neon"]);
+  });
+
+  it.each(["read", "write"] as const)("to %s the connection's id: a save and a clear say so", async (operation) => {
+    refused = [[operation, "gemini-model-list-connection"]];
+    await expect(save("other-made-up-key")).rejects.toThrow("the store refuses");
+    await expect(actions.get("clearConnection")!({})).rejects.toThrow("the store refuses");
+    refused = [];
+    await save("other-made-up-key");
+    expect(storedModels()).toEqual(["gemini-9.1-neon"]);
+  });
+
+  it("to delete: the save completes and the old rows are not read", async () => {
+    listed = "unreadable";
+    refused = [["delete", "gemini-"]];
+    await save("other-made-up-key");
+    expect(await defaultModel()).toBe(DECLARED_DEFAULT_GEMINI_MODEL);
   });
 });
 

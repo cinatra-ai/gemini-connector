@@ -14,15 +14,14 @@ const mocks = vi.hoisted(() => ({
   saveGeminiAPISettings: vi.fn(async () => ({})),
   clearGeminiAPISettings: vi.fn(async () => ({})),
   getGeminiAPIStatus: vi.fn(() => ({ status: "not_connected", detail: "Add a key." })),
-  refreshLatestGeminiModel: vi.fn(async () => "gemini-4-neon"),
-  forgetLatestGeminiModel: vi.fn(),
+  startNewGeminiConnection: vi.fn(),
+  resolveLatestGeminiModel: vi.fn(async () => null),
 }));
 
 // Saving a key reads Google's model list; no request may leave this test.
 vi.mock("../latest-model", () => ({
-  refreshLatestGeminiModel: mocks.refreshLatestGeminiModel,
-  forgetLatestGeminiModel: mocks.forgetLatestGeminiModel,
-  resolveLatestGeminiModel: vi.fn(async () => "gemini-4-neon"),
+  startNewGeminiConnection: mocks.startNewGeminiConnection,
+  resolveLatestGeminiModel: mocks.resolveLatestGeminiModel,
 }));
 
 vi.mock("../index", () => ({
@@ -150,7 +149,8 @@ describe("gemini-connector register(ctx) — schema-config named actions", () =>
     const r = await actionById(uiActions, "saveConnection").handler({ apiKey: "AIza-xyz" });
     expect(require).toHaveBeenCalledWith("@cinatra-ai/gemini-connector", "manage");
     expect(mocks.saveGeminiAPISettings).toHaveBeenCalledWith({ apiKey: "AIza-xyz" });
-    expect(mocks.refreshLatestGeminiModel).toHaveBeenCalledWith("AIza-xyz");
+    expect(mocks.startNewGeminiConnection).toHaveBeenCalledOnce();
+    expect(mocks.resolveLatestGeminiModel).toHaveBeenCalledOnce();
     expect(r).toEqual({ banner: "saved" });
   });
 
@@ -169,7 +169,7 @@ describe("gemini-connector register(ctx) — schema-config named actions", () =>
     const r = await actionById(withGuard.uiActions, "clearConnection").handler({});
     expect(require).toHaveBeenCalledWith("@cinatra-ai/gemini-connector", "manage");
     expect(mocks.clearGeminiAPISettings).toHaveBeenCalledOnce();
-    expect(mocks.forgetLatestGeminiModel).toHaveBeenCalledOnce();
+    expect(mocks.startNewGeminiConnection).toHaveBeenCalledOnce();
     expect(r).toEqual({ banner: "cleared" });
   });
 });

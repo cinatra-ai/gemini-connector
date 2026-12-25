@@ -26,6 +26,7 @@ function wireDeps(opts: { loggingEnabled?: boolean; developmentMode: boolean }) 
   CONFIG = { gemini: { loggingEnabled: opts.loggingEnabled } };
   captured = [];
   registerGeminiConnector({
+    deleteConnectorConfigFromDatabase: () => {},
     readConnectorConfigFromDatabase: <T>(key: string, fallback: T): T =>
       (CONFIG[key] as T) ?? fallback,
     writeConnectorConfigToDatabase: (key, value) => {

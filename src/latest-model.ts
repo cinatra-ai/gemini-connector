@@ -2,46 +2,53 @@
 // own model list (cinatra-ai/cinatra#6978). The list is read when a key is saved
 // and otherwise at most once a day; the answer is stored, so a list that cannot
 // be read never stops a call.
+//
+// What is stored belongs to one connection. Each save and each clear gives the
+// connection a new random id, and the id is part of the name of the rows below.
+// A list read that ends after the connection changed therefore writes to rows
+// that nobody reads any more; no check before the write is needed.
 
+import { randomUUID } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import { getGeminiDeps } from "./deps";
 import { DECLARED_DEFAULT_GEMINI_MODEL, newestNeonModel } from "./model-rules";
 
-/** The connector-config row of the stored answer, apart from the settings row so
- *  that a daily read never writes over a setting a person saves meanwhile. */
-const LATEST_MODEL_ROW = "gemini-latest-model";
+/** The row with the id of the current connection. Only a save and a clear write
+ *  it, so it is not part of the settings row, which other actions write too. */
+const CONNECTION_ROW = "gemini-model-list-connection";
+/** The id of a connection that was saved before this row existed. */
+const FIRST_CONNECTION = "first";
+
+/** Two rows, so that writing one never removes the other: the last known latest
+ *  model, and the time of the last read of the list, a failed one included. */
+const modelRow = (connection: string) => `gemini-latest-model:${connection}`;
+const readAtRow = (connection: string) => `gemini-model-list-read-at:${connection}`;
 
 const READ_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const READ_TIMEOUT_MS = 5_000;
 
-/** `model`: the last known latest model. `attemptedAt`: the last read of the
- *  list, a failed one included, so a failing list is not read on every call. */
-type StoredLatestModel = { model?: string; attemptedAt?: string };
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-function readStored(): StoredLatestModel {
-  try {
-    const stored = getGeminiDeps().readConnectorConfigFromDatabase<unknown>(LATEST_MODEL_ROW, null);
-    if (typeof stored !== "object" || stored === null) return {};
-    const { model, attemptedAt } = stored as Record<string, unknown>;
-    return {
-      ...(typeof model === "string" && model ? { model } : {}),
-      ...(typeof attemptedAt === "string" ? { attemptedAt } : {}),
-    };
-  } catch {
-    return {};
-  }
+function readText(row: string): string | null {
+  const value = getGeminiDeps().readConnectorConfigFromDatabase<unknown>(row, null);
+  return typeof value === "string" && value ? value : null;
 }
 
-function writeStored(value: StoredLatestModel): void {
+const currentConnection = () => readText(CONNECTION_ROW) ?? FIRST_CONNECTION;
+
+/** Call after a key was saved or cleared. Throws when the store refuses the new
+ *  id, so that the person sees that the action did not complete. */
+export function startNewGeminiConnection(): void {
+  const { writeConnectorConfigToDatabase, deleteConnectorConfigFromDatabase } = getGeminiDeps();
+  const previous = currentConnection();
+  writeConnectorConfigToDatabase(CONNECTION_ROW, randomUUID());
   try {
-    getGeminiDeps().writeConnectorConfigToDatabase(LATEST_MODEL_ROW, value);
+    deleteConnectorConfigFromDatabase(modelRow(previous));
+    deleteConnectorConfigFromDatabase(readAtRow(previous));
   } catch (error) {
-    console.warn("[gemini-connector] the latest model could not be stored:", errorText(error));
+    // Rows of a former connection are never read; they only take space.
+    console.warn("[gemini-connector] the former latest model could not be removed:", errorText(error));
   }
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 async function listModelIds(apiKey: string): Promise<string[]> {
@@ -56,8 +63,8 @@ async function listModelIds(apiKey: string): Promise<string[]> {
   return ids;
 }
 
-/** Read the list now and store what it answers. Never throws. */
-export async function refreshLatestGeminiModel(apiKey: string): Promise<string> {
+/** Read the list and store what it answers for this connection. Never throws. */
+async function readList(connection: string, apiKey: string, lastKnown: string | null): Promise<string> {
   let latest: string | null = null;
   try {
     latest = newestNeonModel(await listModelIds(apiKey));
@@ -72,28 +79,52 @@ export async function refreshLatestGeminiModel(apiKey: string): Promise<string> 
       errorText(error),
     );
   }
-  const model = latest ?? readStored().model;
-  writeStored({ ...(model ? { model } : {}), attemptedAt: new Date().toISOString() });
-  return model ?? DECLARED_DEFAULT_GEMINI_MODEL;
-}
-
-let pendingRead: Promise<string> | null = null;
-
-/** The latest model: the stored answer while it is less than a day old, else a
- *  new read, which calls that arrive together share. */
-export async function resolveLatestGeminiModel(apiKey: string): Promise<string> {
-  const stored = readStored();
-  const age = Date.now() - Date.parse(stored.attemptedAt ?? "");
-  if (age >= 0 && age < READ_INTERVAL_MS) {
-    return stored.model ?? DECLARED_DEFAULT_GEMINI_MODEL;
+  try {
+    const { writeConnectorConfigToDatabase: write } = getGeminiDeps();
+    // The model first: without it the time must not say that the list was read.
+    if (latest) write(modelRow(connection), latest);
+    write(readAtRow(connection), new Date().toISOString());
+  } catch (error) {
+    console.warn("[gemini-connector] the latest model could not be stored:", errorText(error));
   }
-  pendingRead ??= refreshLatestGeminiModel(apiKey).finally(() => {
-    pendingRead = null;
-  });
-  return pendingRead;
+  return latest ?? lastKnown ?? DECLARED_DEFAULT_GEMINI_MODEL;
 }
 
-/** Forget the stored answer; it belongs to the connection that is cleared. */
-export function forgetLatestGeminiModel(): void {
-  writeStored({});
+/** The list reads under way, by connection. */
+const pendingReads = new Map<string, Promise<string>>();
+
+/**
+ * The key and the latest model of the current connection, or null without a key.
+ * The model is the stored one while the last read is less than a day old, else
+ * the answer of a new read, which calls that arrive together share.
+ *
+ * The id is read BEFORE the key: a key is saved before its connection gets a new
+ * id, so the rows of an id never hold the answer for an older key.
+ */
+export async function resolveLatestGeminiModel(
+  readApiKey: () => Promise<string | null>,
+): Promise<{ apiKey: string; model: string } | null> {
+  let stored: { connection: string; model: string | null; readAt: string | null } | null = null;
+  try {
+    const connection = currentConnection();
+    stored = { connection, model: readText(modelRow(connection)), readAt: readText(readAtRow(connection)) };
+  } catch (error) {
+    console.warn("[gemini-connector] the stored latest model could not be read:", errorText(error));
+  }
+  const apiKey = await readApiKey();
+  if (!apiKey) return null;
+  // Without the store nothing is known about the connection: write nothing.
+  if (!stored) return { apiKey, model: DECLARED_DEFAULT_GEMINI_MODEL };
+
+  const { connection, model, readAt } = stored;
+  const age = Date.now() - Date.parse(readAt ?? "");
+  if (age >= 0 && age < READ_INTERVAL_MS) {
+    return { apiKey, model: model ?? DECLARED_DEFAULT_GEMINI_MODEL };
+  }
+  let read = pendingReads.get(connection);
+  if (!read) {
+    read = readList(connection, apiKey, model).finally(() => pendingReads.delete(connection));
+    pendingReads.set(connection, read);
+  }
+  return { apiKey, model: await read };
 }

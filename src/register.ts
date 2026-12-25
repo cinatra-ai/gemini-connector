@@ -42,9 +42,8 @@ import { readGeminiModelPrices } from "./model-prices";
 // instead of its in-core `providers/gemini.ts` switch.
 import { createGeminiProviderAdapter } from "./adapter/gemini-adapter";
 import {
-  forgetLatestGeminiModel,
-  refreshLatestGeminiModel,
   resolveLatestGeminiModel,
+  startNewGeminiConnection,
 } from "./latest-model";
 
 /** The host-published action-guard service (value, NOT the SDK
@@ -96,6 +95,7 @@ export function register(ctx: ExtensionHostContext): void {
       config().read(connectorId, fallback),
     writeConnectorConfigToDatabase: (connectorId, value) =>
       config().write(connectorId, value),
+    deleteConnectorConfigFromDatabase: (connectorId) => config().delete(connectorId),
     // Resolved LAZILY at call time (probe-safe): gates the dev-only default-on
     // for request/response body logging.
     isAppDevelopmentMode: () => runtimeMode().isDevelopment(),
@@ -201,10 +201,8 @@ export function register(ctx: ExtensionHostContext): void {
       abiVersion: 1,
       providerId: "gemini",
       createAdapter: async () => {
-        const apiKey = await getConfiguredGeminiAPIKey();
-        return apiKey
-          ? createGeminiProviderAdapter(apiKey, await resolveLatestGeminiModel(apiKey))
-          : null;
+        const current = await resolveLatestGeminiModel(getConfiguredGeminiAPIKey);
+        return current ? createGeminiProviderAdapter(current.apiKey, current.model) : null;
       },
     } satisfies LlmProviderAdapterSurface,
   });
@@ -271,7 +269,10 @@ export function register(ctx: ExtensionHostContext): void {
       const apiKey = typeof fields.apiKey === "string" ? fields.apiKey : "";
       await saveGeminiAPISettings({ apiKey });
       // A new key can see other models, so its list is read now.
-      if (apiKey.trim()) await refreshLatestGeminiModel(apiKey.trim());
+      if (apiKey.trim()) {
+        startNewGeminiConnection();
+        await resolveLatestGeminiModel(getConfiguredGeminiAPIKey);
+      }
       return { banner: "saved" };
     },
   });
@@ -283,7 +284,7 @@ export function register(ctx: ExtensionHostContext): void {
     handler: async (): Promise<{ banner: string }> => {
       await requireManage();
       await clearGeminiAPISettings();
-      forgetLatestGeminiModel();
+      startNewGeminiConnection();
       return { banner: "cleared" };
     },
   });

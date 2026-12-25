@@ -115,6 +115,7 @@ beforeEach(async () => {
   adapter = (await surface.createAdapter())!;
   expect(adapter).not.toBeNull();
   // createAdapter() reads the model list; the cases below look at their own requests.
+  expect(sentRequests()).toEqual([["GET /v1beta/models", BASE]]);
   fetchMock.mockClear();
 });
 afterEach(() => {
