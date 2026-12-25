@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changed: the media call no longer sets `temperature`, which Google deprecates for current Gemini models.
 - Fixed: a key saved with blanks around it is kept out of an error also where the error quotes it without them.
 - Fixed: the setup page reads the saved key fresh, never a cached one. So the models on offer and the check of a save belong to a key another person has just saved, and a save is refused when the key changes meanwhile.
+- Added: the manifest states that the saved connection serves the whole installation (`installationWideConnectionKeys`).
 
 ## 0.1.8
 - Added: the connector states the price of the image model `gemini-2.5-flash-image` through `readPricing`: the price per image and per million prompt tokens. The numbers are those of core's own price table; a host that reads the statement uses it after a price a person entered and before its price list. A host that does not read it keeps its own prices.
