@@ -145,6 +145,7 @@
       ]
     },
     "mcpPrimitivePrefixes": ["gemini_"],
-    "connectionKeys": ["gemini"]
+    "connectionKeys": ["gemini"],
+    "installationWideConnectionKeys": ["gemini"]
   }
 }
