@@ -111,7 +111,6 @@
           "key": "defaultModel",
           "label": "Default model",
           "optionsAction": "listModels",
-          "defaultValue": "latest",
           "placeholder": "Save a working key first, then choose the default model.",
           "description": "The default Gemini model agents use unless an agent overrides it. Google offers Neon on its paid tier only; a key on the free tier needs another model."
         },

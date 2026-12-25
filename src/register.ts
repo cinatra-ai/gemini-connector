@@ -43,7 +43,8 @@ import { readGeminiModelPrices } from "./model-prices";
 // `createAdapter()` factory through the `llm-provider-adapter` capability
 // instead of its in-core `providers/gemini.ts` switch.
 import { createGeminiProviderAdapter } from "./adapter/gemini-adapter";
-import { latestGeminiModel, listGeminiModels } from "./latest-model";
+import { latestModel, listModels, type ModelListError } from "./latest-model";
+import { withoutKey } from "./without-key";
 import { isSelectableModel, LATEST_MODEL_OPTION } from "./model-rules";
 
 /** The host-published action-guard service (value, NOT the SDK
@@ -204,7 +205,7 @@ export function register(ctx: ExtensionHostContext): void {
         if (!apiKey) return null;
         // The adapter keeps this model. The host asks for a new adapter for every
         // task, so a newer model counts from the next task on.
-        const model = getGeminiAPISettings().defaultModel || (await latestGeminiModel(apiKey));
+        const model = getGeminiAPISettings().defaultModel || (await latestModel(apiKey));
         return createGeminiProviderAdapter(apiKey, model);
       },
     } satisfies LlmProviderAdapterSurface,
@@ -267,30 +268,35 @@ export function register(ctx: ExtensionHostContext): void {
     },
   });
 
+  /** The saved key. A failure to read it is told in our own words: the text of the
+   *  service that keeps the key can quote it. */
+  const savedKey = () =>
+    getConfiguredGeminiAPIKey().catch(() => {
+      throw new Error("The saved Gemini key could not be read.");
+    });
+
   // READ (manage-gated, because it uses the saved key): the options of the default
-  // model select. "Latest" comes first with the model it stands for, then the models
-  // the key's own list names, without previews. The saved choice stays an option when
-  // the list no longer names it, so a save of another field cannot change it unseen.
+  // model select: the saved choice if there is one, also when the list no longer names
+  // it, then "Latest" with the model it stands for, then the other models the key's own
+  // list names, without previews.
   ctx.ui.registerAction({
     id: "listModels",
     handler: async (): Promise<{ options: Array<{ value: string; label: string }> }> => {
       await requireManage();
-      const apiKey = await getConfiguredGeminiAPIKey();
+      const apiKey = await savedKey();
       if (!apiKey) return { options: [] };
-      const listed = await listGeminiModels(apiKey).catch(() => {
-        // Not Google's own text: it can quote the key.
-        throw new Error("Google's model list could not be read.");
-      });
-      const latest = await latestGeminiModel(apiKey);
-      const labels = new Map(
-        listed.filter(({ id }) => isSelectableModel(id)).map(({ id, name }) => [id, name]),
-      );
+      // This read also says which model is the latest.
+      const listed = await listModels(apiKey);
+      const latest = await latestModel(apiKey);
       const chosen = getGeminiAPISettings().defaultModel;
-      if (chosen && !labels.has(chosen)) labels.set(chosen, chosen);
+      const option = (id: string) => ({ value: id, label: listed.find((model) => model.id === id)?.name ?? id });
+      // The form selects the first option when it could not load the saved values, so a
+      // saved choice comes first: a save of another field then keeps it.
       return {
         options: [
-          { value: LATEST_MODEL_OPTION, label: `Latest (${labels.get(latest) ?? latest})` },
-          ...[...labels].map(([value, label]) => ({ value, label })),
+          ...(chosen ? [option(chosen)] : []),
+          { value: LATEST_MODEL_OPTION, label: `Latest (${option(latest).label})` },
+          ...listed.filter(({ id }) => id !== chosen && isSelectableModel(id)).map(({ id }) => option(id)),
         ],
       };
     },
@@ -310,7 +316,10 @@ export function register(ctx: ExtensionHostContext): void {
       const fields =
         input && typeof input === "object" ? (input as Record<string, unknown>) : {};
       const apiKey = typeof fields.apiKey === "string" ? fields.apiKey : "";
-      await saveGeminiAPISettings({ apiKey });
+      await saveGeminiAPISettings({ apiKey }).catch((error) => {
+        // The text of the service that keeps the key can quote it.
+        throw withoutKey(error, apiKey.trim());
+      });
       const model = typeof fields.defaultModel === "string" ? fields.defaultModel : "";
       if (model === LATEST_MODEL_OPTION) {
         saveDefaultGeminiModel(undefined);
@@ -319,12 +328,12 @@ export function register(ctx: ExtensionHostContext): void {
           banner: "error",
           message: `The default model was not changed: ${why}`,
         });
-        const key = await getConfiguredGeminiAPIKey();
-        const listed = key ? await listGeminiModels(key).catch(() => null) : [];
-        if (!listed) return refused("Google's model list could not be read.");
+        const key = await savedKey();
+        const listed = key ? await listModels(key).catch((error: ModelListError) => error.message) : [];
+        if (typeof listed === "string") return refused(listed);
         if (!listed.some(({ id }) => id === model)) return refused("this API key does not list that model.");
         // Another person can replace the key while its list is read.
-        if ((await getConfiguredGeminiAPIKey()) !== key) {
+        if ((await savedKey()) !== key) {
           return refused("the API key was replaced meanwhile. Choose a model again.");
         }
         saveDefaultGeminiModel(model);

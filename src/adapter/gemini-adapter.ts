@@ -45,6 +45,7 @@ import {
   takesThinkingLevel,
   type GeminiEffort,
 } from "../model-rules";
+import { withoutKey } from "../without-key";
 
 /**
  * The image model `generateImage` falls back to when the caller names none.
@@ -453,16 +454,13 @@ function endingOf(response: GenerateContentResponse | undefined): Ending {
 function readableError(error: unknown, apiKey: string, model: string, defaultModel: string): unknown {
   if (!(error instanceof Error)) return error;
   const { status } = error as { status?: unknown };
-  let message = error.message.split(apiKey).join("[API key]");
+  withoutKey(error, apiKey);
   if (model === defaultModel && needsPaidTier(model) && (status === 403 || status === 429)) {
-    message =
+    error.message =
       `Google refused the model "${model}" for this API key (HTTP ${status}) and offers it on its paid tier only: ` +
-      `for a key of the free tier, choose another default model on the setup page of the Gemini connector. ${message}`;
+      `for a key of the free tier, choose another default model on the setup page of the Gemini connector. ${error.message}`;
   }
-  if (message === error.message) return error;
-  const readable = new Error(message);
-  readable.name = error.name;
-  return Object.assign(readable, typeof status === "number" ? { status } : {});
+  return error;
 }
 
 /** `defaultModel` serves every call that names no model; `createAdapter()` in

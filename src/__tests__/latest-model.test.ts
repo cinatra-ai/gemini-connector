@@ -3,9 +3,11 @@
 // lists: `globalThis.fetch` is stubbed, so no request leaves the test.
 
 import { readFileSync } from "node:fs";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LlmProviderAdapter } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
 import { DECLARED_DEFAULT_GEMINI_MODEL, newestNeonModel } from "../model-rules";
+import { withoutKey } from "../without-key";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -22,7 +24,8 @@ const LISTED = [
   "gemini-helium",
 ];
 
-let listed: string[] | "unreadable";
+/** What Google lists, or its whole answer. */
+let listed: string[] | "unreadable" | (() => Response);
 /** A list read waits for this, so a test can act while the read is under way. */
 let listGate: Promise<void>;
 /** The key of each list read. */
@@ -146,6 +149,7 @@ beforeEach(async () => {
         void listGate.then(resolve);
         init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
       });
+      if (typeof list === "function") return list();
       if (list === "unreadable") return json({ error: { code: 503, message: "made-up-key has no list" } }, 503);
       return json({
         models: list.map((id) => ({
@@ -338,6 +342,35 @@ describe("the default model of a call that names none", () => {
     expect(listReads).toHaveLength(3);
   });
 
+  it("comes from one read also when the select and a save need the list meanwhile", async () => {
+    const { opened, open } = gate();
+    listGate = opened;
+    const model = defaultModel();
+    await vi.waitFor(() => expect(listReads).toHaveLength(1));
+    // Google lists a newer model from now on: a read of its own would find it.
+    listed = [...LISTED, "gemini-9.1-neon"];
+    const options = uiAction("listModels") as Promise<{ options: Array<{ label: string }> }>;
+    const saved = uiAction("saveConnection", { defaultModel: "gemini-9.1-neon" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    open();
+    expect(await model).toBe("gemini-4-neon");
+    expect((await options).options[0].label).toBe("Latest (Name of gemini-4-neon)");
+    expect(await saved).toEqual({ banner: "error", message: expect.stringContaining("does not list") });
+    expect(listReads).toHaveLength(1);
+    // The next read is a new one, and it counts for the calls too.
+    await uiAction("listModels");
+    expect(await defaultModel()).toBe("gemini-9.1-neon");
+    expect(listReads).toHaveLength(2);
+  });
+
+  it("is not read again that day after a failed read of the select", async () => {
+    listed = "unreadable";
+    await expect(uiAction("listModels")).rejects.toThrow();
+    await defaultModel();
+    expect(listReads).toHaveLength(1);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
   it("is not asked for without a key, or when the key lookup fails", async () => {
     keyLookup = async () => null;
     expect(await createAdapter()).toBeNull();
@@ -356,12 +389,14 @@ describe("a chosen model", () => {
     expect(listReads).toEqual([]);
   });
 
-  it("ends when a person saves Latest, which the select offers first with its model", async () => {
+  it("ends when a person saves Latest, which the select offers with its model", async () => {
     settings = { defaultModel: "gemini-3-flash", loggingEnabled: true };
     expect(await uiAction("currentConfig")).toEqual({ defaultModel: "gemini-3-flash" });
     listed = [...LISTED, "gemini-embedding-2", "gemini-9-answers", "gemini-3-pro-image", "gemini-exp-1206", "gemma-4"];
     const { options } = (await uiAction("listModels")) as { options: Array<{ value: string; label: string }> };
     expect(options).toEqual([
+      // The saved choice stays selectable although the key no longer lists it.
+      { value: "gemini-3-flash", label: "gemini-3-flash" },
       { value: "latest", label: "Latest (Name of gemini-4-neon)" },
       ...[
         "gemini-3.6-flash",
@@ -372,13 +407,40 @@ describe("a chosen model", () => {
         "gemini-4-hydrogen",
         "gemini-helium",
       ].map((value) => ({ value, label: `Name of ${value}` })),
-      // The saved choice stays selectable although the key no longer lists it.
-      { value: "gemini-3-flash", label: "gemini-3-flash" },
     ]);
     expect(await uiAction("saveConnection", { defaultModel: "latest" })).toEqual({ banner: "saved" });
     expect(settings).toEqual({ loggingEnabled: true });
     expect(await uiAction("currentConfig")).toEqual({ defaultModel: "latest" });
     expect(await defaultModel()).toBe("gemini-4-neon");
+  });
+
+  it("comes first in the select, so a form that could not load the saved values keeps it", async () => {
+    settings = { defaultModel: "gemini-3.8-flash" };
+    const { options } = (await uiAction("listModels")) as { options: Array<{ value: string; label: string }> };
+    expect(options[0]).toEqual({ value: "gemini-3.8-flash", label: "Name of gemini-3.8-flash" });
+    expect(options.filter(({ value }) => value === "gemini-3.8-flash")).toHaveLength(1);
+    // The form would take a declared default before the first option.
+    const { fields } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).cinatra.configSchema;
+    const select = fields.find(({ key }: { key?: string }) => key === "defaultModel");
+    expect(select).toMatchObject({ optionsAction: "listModels" });
+    expect(select).not.toHaveProperty("defaultValue");
+  });
+
+  it.each([
+    ["no JSON", () => new Response('{"models": [{"name"', { headers: { "content-type": "application/json" } })],
+    ["another page", () => new Response("hello")],
+    ["no list", () => json({})],
+    ["a list without a model", () => json({ models: [] })],
+    ["entries without a name", () => json({ models: [{ name: "models/gemini-3.8-flash" }, {}] })],
+  ])("stays, and nothing is saved, when Google answers with %s", async (_case, list) => {
+    settings = { defaultModel: "gemini-3.6-flash" };
+    listed = list;
+    await expect(uiAction("listModels")).rejects.toThrow(/^Google's model list could not be read/);
+    expect(await uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).toEqual({
+      banner: "error",
+      message: expect.stringContaining("could not be read"),
+    });
+    expect(settings).toEqual({ defaultModel: "gemini-3.6-flash" });
   });
 
   it("is what a person selects from the key's list, and nothing else", async () => {
@@ -411,10 +473,20 @@ describe("a chosen model", () => {
     listed = "unreadable";
     expect(await uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).toEqual({
       banner: "error",
-      message: expect.stringContaining("could not be read"),
+      message:
+        "The default model was not changed: Google refused to list its models (HTTP 503). Check the API key.",
     });
     expect(settings).not.toHaveProperty("defaultModel");
-    await expect(uiAction("listModels")).rejects.toThrow(/^Google's model list could not be read\.$/);
+    await expect(uiAction("listModels")).rejects.toThrow(/^Google refused to list its models \(HTTP 503\)/);
+  });
+
+  it("an error of the service that keeps the key does not show the key", async () => {
+    keyLookup = () => Promise.reject(new Error("no made-up-key"));
+    await expect(uiAction("listModels")).rejects.toThrow(/^The saved Gemini key could not be read\.$/);
+    await expect(uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).rejects.toThrow(/^The saved Gemini key/);
+    const error = await uiAction("saveConnection", { apiKey: " made-up-key " }).catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(inspect(error)).not.toContain("made-up-key");
   });
 
   it("is not made when the key is replaced while its list is read", async () => {
@@ -499,6 +571,25 @@ it("an error in the middle of a stream reads the same", async () => {
   const [error] = heard.onError.mock.calls[0];
   expect(error).toMatchObject({ status: 429, message: expect.stringContaining("paid tier only") });
   expect(error.message).not.toContain("made-up-key");
+});
+
+it("withoutKey cleans an error in place, its stack and its cause included, and copies the rest", () => {
+  const cause = new Error("about made-up-key");
+  const error = Object.assign(new TypeError("made-up-key"), { status: 401, cause, error: { message: "made-up-key" } });
+  // The runtime writes the message into the stack at the first look.
+  expect(`${error.stack}${cause.stack}`).toContain("made-up-key");
+  expect(withoutKey(error, "made-up-key")).toBe(error);
+  expect(error).toMatchObject({ status: 401, message: "[API key]", error: { message: "[API key]" } });
+  expect(`${error.stack}${cause.message}${cause.stack}`).not.toContain("made-up-key");
+  const body = { a: ["made-up-key", 1, null] };
+  expect(withoutKey(body, "made-up-key")).toEqual({ a: ["[API key]", 1, null] });
+  expect(body.a[0]).toBe("made-up-key");
+  expect(withoutKey("text", undefined)).toBe("text");
+  // The runtime's own error of an aborted call has a read-only message.
+  const aborted = new AbortController();
+  aborted.abort();
+  expect(withoutKey(aborted.signal.reason, "made-up-key")).toMatchObject({ name: "AbortError" });
+  expect(withoutKey(new DOMException("made-up-key"), "made-up-key").message).toBe("[API key]");
 });
 
 describe("an answer that did not end by itself", () => {
