@@ -79,7 +79,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
     });
   }
   if (url.includes(":generateContent")) return json(ANSWER);
-  return json({ models: [{ name: "models/gemini-3.5-flash" }] });
+  return json({ models: [{ name: "models/gemini-4-neon" }] });
 });
 
 /** Each request sent: method and path, then its sorted lower-case header names. */

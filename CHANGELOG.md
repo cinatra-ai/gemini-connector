@@ -6,8 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
-- Changed: a call that names no model uses the newest stable Flash model in Google's own model list (`gemini-<version>-flash`; no preview, lite, image or dated variant). The list is read when a key is saved and otherwise at most once a day. When it cannot be read or holds no such model, the last known one stays, and on a first start the declared default, now `gemini-3.8-flash`.
+- Changed: a call that names no model uses the newest Neon model in Google's own model list (`gemini-<version>-neon`; no preview or dated variant). The list is read when a key is saved and otherwise at most once a day. When it cannot be read or holds no such model, the last known one stays, and on a first start the declared default, now `gemini-4-neon`. Google offers Neon on its paid tier only.
 - Changed: a call is sent with the thinking level its caller names, else `medium`. A model that does not take that level gets none.
+- Changed: a call whose caller names no output limit is sent without one, so the model's own limit applies. Google counts thinking toward the limit, and the former 900 and 4096 tokens could end an answer before its first word.
 - Changed: the media call no longer sets `temperature`, which Google deprecates for current Gemini models.
 
 ## 0.1.8

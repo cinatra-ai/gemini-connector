@@ -303,6 +303,12 @@ function geminiToolsConfig(
     : {};
 }
 
+// `maxOutputTokens` is sent only when the caller names a limit (cinatra#6978):
+// Google counts the thinking of a Gemini 4 model toward it, so a small limit of
+// this connector's own would end an answer before its first word. Without one
+// the model's own limit applies.
+// https://aistudio.google.com/docs/whats-new-gemini-4-neon, read on 2026-12-25.
+
 const THINKING_LEVELS: Record<GeminiEffort, ThinkingLevel> = {
   low: ThinkingLevel.LOW,
   medium: ThinkingLevel.MEDIUM,
@@ -479,7 +485,7 @@ export function createGeminiProviderAdapter(
           contents,
           config: {
             systemInstruction: input.system,
-            maxOutputTokens: input.maxTokens ?? 900,
+            maxOutputTokens: input.maxTokens,
             responseMimeType: input.outputSchema ? "application/json" : undefined,
             responseJsonSchema: input.outputSchema,
             ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
@@ -494,7 +500,7 @@ export function createGeminiProviderAdapter(
           contents,
           config: {
             systemInstruction: input.system,
-            maxOutputTokens: input.maxTokens ?? 900,
+            maxOutputTokens: input.maxTokens,
             responseMimeType: input.outputSchema ? "application/json" : undefined,
             responseJsonSchema: input.outputSchema,
             abortSignal: input.signal,
@@ -647,7 +653,7 @@ export function createGeminiProviderAdapter(
           contents,
           config: {
             systemInstruction: input.system,
-            maxOutputTokens: input.maxTokens ?? 4096,
+            maxOutputTokens: input.maxTokens,
             abortSignal: input.signal,
             ...geminiToolsConfig(toolDefs),
             ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),

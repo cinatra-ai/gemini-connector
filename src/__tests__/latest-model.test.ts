@@ -6,22 +6,21 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LlmProviderAdapter } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
 import { _resetGeminiDepsForTests } from "../deps";
-import { DECLARED_DEFAULT_GEMINI_MODEL, newestFlashModel } from "../model-rules";
+import { DECLARED_DEFAULT_GEMINI_MODEL, newestNeonModel } from "../model-rules";
 import { register } from "../register";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** What Google lists today, as far as it bears on the class. */
 const LISTED = [
-  "gemini-2.5-flash",
   "gemini-3.6-flash",
   "gemini-3.8-flash",
-  "gemini-3.8-flash-tts",
-  "gemini-3.5-flash-lite",
-  "gemini-3-flash-preview",
-  "gemini-3.1-flash-image",
+  "gemini-3.1-pro-preview",
   "gemini-flash-latest",
-  "gemini-omni-1.2-flash",
+  "gemini-4-carbon",
+  "gemini-4-neon",
+  "gemini-4-hydrogen",
+  "gemini-4-live",
   "gemini-helium",
 ];
 
@@ -105,37 +104,38 @@ afterEach(() => {
 });
 
 describe("the class rule", () => {
-  it("takes the newest stable Flash model and no other variant", () => {
-    expect(newestFlashModel(LISTED)).toBe("gemini-3.8-flash");
+  it("takes the newest Neon model and no other line", () => {
+    expect(newestNeonModel(LISTED)).toBe("gemini-4-neon");
   });
 
   it("compares versions as numbers", () => {
-    expect(newestFlashModel(["gemini-3.9-flash", "gemini-3.10-flash"])).toBe("gemini-3.10-flash");
-    expect(newestFlashModel(["gemini-3.10-flash", "gemini-4-flash"])).toBe("gemini-4-flash");
+    expect(newestNeonModel(["gemini-4.9-neon", "gemini-4.10-neon"])).toBe("gemini-4.10-neon");
+    expect(newestNeonModel(["gemini-4.10-neon", "gemini-5-neon"])).toBe("gemini-5-neon");
   });
 
   it.each([
-    "gemini-9-flash-preview",
-    "gemini-9-flash-preview-09-2027",
-    "gemini-9-flash-001",
-    "gemini-9-flash-lite",
-    "gemini-9-pro",
-    "gemini-flash-latest",
+    "gemini-9-neon-preview",
+    "gemini-9-neon-preview-09-2027",
+    "gemini-9-neon-001",
+    "gemini-9-neon-lite",
+    "gemini-9-carbon",
+    "gemini-9-flash",
+    "gemini-neon-latest",
   ])("never takes %s", (id) => {
-    expect(newestFlashModel([id])).toBeNull();
-    expect(newestFlashModel([id, "gemini-3.6-flash"])).toBe("gemini-3.6-flash");
+    expect(newestNeonModel([id])).toBeNull();
+    expect(newestNeonModel([id, "gemini-4-neon"])).toBe("gemini-4-neon");
   });
 });
 
 describe("the default model of a call that names none", () => {
   it("is a newer model as soon as Google lists it, and the call is sent to it", async () => {
-    expect(await defaultModel()).toBe("gemini-3.8-flash");
-    listed = [...LISTED, "gemini-9.1-flash"];
+    expect(await defaultModel()).toBe("gemini-4-neon");
+    listed = [...LISTED, "gemini-9.1-neon"];
     vi.advanceTimersByTime(DAY_MS);
     const adapter = (await createAdapter())!;
-    expect(adapter.defaultModel).toBe("gemini-9.1-flash");
+    expect(adapter.defaultModel).toBe("gemini-9.1-neon");
     await adapter.generate({ system: "s", prompt: "u" });
-    expect(requests[0].path).toContain("/models/gemini-9.1-flash:generateContent");
+    expect(requests[0].path).toContain("/models/gemini-9.1-neon:generateContent");
   });
 
   it("reads the list at most once a day, also for calls that arrive together", async () => {
@@ -157,22 +157,22 @@ describe("the default model of a call that names none", () => {
 
   it.each([
     ["the list cannot be read", "unreadable" as const],
-    ["no listed model belongs to the class", ["gemini-neon", "gemini-9-flash-preview"]],
+    ["no listed model belongs to the class", ["gemini-ultra", "gemini-9-neon-preview"]],
   ])("stays the last known one when %s, with one log line", async (_case, next) => {
-    listed = [...LISTED, "gemini-9.1-flash"];
+    listed = [...LISTED, "gemini-9.1-neon"];
     await defaultModel();
     listed = next;
     vi.advanceTimersByTime(DAY_MS);
-    expect(await defaultModel()).toBe("gemini-9.1-flash");
-    expect(await defaultModel()).toBe("gemini-9.1-flash");
+    expect(await defaultModel()).toBe("gemini-9.1-neon");
+    expect(await defaultModel()).toBe("gemini-9.1-neon");
     expect(console.warn).toHaveBeenCalledTimes(1);
   });
 
   it("is read anew when a key is saved, and forgotten when the connection is cleared", async () => {
     await defaultModel();
-    listed = [...LISTED, "gemini-9.1-flash"];
+    listed = [...LISTED, "gemini-9.1-neon"];
     await actions.get("saveConnection")!({ apiKey: "made-up-key" });
-    expect(await defaultModel()).toBe("gemini-9.1-flash");
+    expect(await defaultModel()).toBe("gemini-9.1-neon");
     expect(listReads).toBe(2);
 
     listed = "unreadable";

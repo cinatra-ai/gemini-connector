@@ -442,8 +442,8 @@ describe("cinatra#6978 — the effort of a call", () => {
 
   describe.each(Object.keys(runners) as Array<keyof typeof runners>)("%s", (path) => {
     it.each([
-      ["gemini-3.8-flash", undefined],
-      ["gemini-3.8-flash", [lookupTool]],
+      ["gemini-4-neon", undefined],
+      ["gemini-4-neon", [lookupTool]],
       ["models/gemini-3.5-flash-lite", [selfMcpTool]],
       ["gemini-helium", undefined],
     ] as Array<[string, LlmTool[] | undefined]>)(
@@ -458,8 +458,13 @@ describe("cinatra#6978 — the effort of a call", () => {
       ["low", "LOW"],
       ["high", "HIGH"],
     ] as const)("keeps the caller's effort %s", async (effort, level) => {
-      const body = await runners[path]("gemini-3.8-flash", undefined, effort);
+      const body = await runners[path]("gemini-4-neon", undefined, effort);
       expect(body.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: level });
+    });
+
+    it("sends no output limit of its own, which thinking would count toward", async () => {
+      const body = await runners[path]("gemini-4-neon", undefined);
+      expect(body.generationConfig).not.toHaveProperty("maxOutputTokens");
     });
 
     it.each([

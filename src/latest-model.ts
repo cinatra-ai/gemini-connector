@@ -5,7 +5,7 @@
 
 import { GoogleGenAI } from "@google/genai";
 import { getGeminiDeps } from "./deps";
-import { DECLARED_DEFAULT_GEMINI_MODEL, newestFlashModel } from "./model-rules";
+import { DECLARED_DEFAULT_GEMINI_MODEL, newestNeonModel } from "./model-rules";
 
 /** The connector-config row of the stored answer, apart from the settings row so
  *  that a daily read never writes over a setting a person saves meanwhile. */
@@ -60,7 +60,7 @@ async function listModelIds(apiKey: string): Promise<string[]> {
 export async function refreshLatestGeminiModel(apiKey: string): Promise<string> {
   let latest: string | null = null;
   try {
-    latest = newestFlashModel(await listModelIds(apiKey));
+    latest = newestNeonModel(await listModelIds(apiKey));
     if (!latest) {
       console.warn(
         "[gemini-connector] no model in Google's list belongs to the default class; the last known one stays.",
