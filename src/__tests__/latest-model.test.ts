@@ -483,11 +483,29 @@ describe("a chosen model", () => {
   });
 
   it.each([
-    [401, "Check the API key."],
-    [403, "Check the API key."],
-    [429, "Try again later."],
-  ])("an error of the list with status %s says: %s", async (status, advice) => {
-    listed = () => json({ error: { code: status, message: "no" } }, status);
+    // The body Google documents for a key that is not valid.
+    [
+      400,
+      "Check the API key.",
+      {
+        message: "API key not valid. Please pass a valid API key.",
+        status: "INVALID_ARGUMENT",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            reason: "API_KEY_INVALID",
+            domain: "googleapis.com",
+            metadata: { service: "generativelanguage.googleapis.com" },
+          },
+        ],
+      },
+    ],
+    [400, "Try again later.", { message: 'no "reason":"API_KEY_INVALID"', status: "INVALID_ARGUMENT" }],
+    [401, "Check the API key.", {}],
+    [403, "Check the API key.", { status: "PERMISSION_DENIED" }],
+    [429, "Try again later.", { status: "RESOURCE_EXHAUSTED" }],
+  ])("an error of the list with status %s says: %s", async (status, advice, error) => {
+    listed = () => json({ error: { code: status, ...error } }, status);
     await expect(uiAction("listModels")).rejects.toThrow(`(HTTP ${status}). ${advice}`);
   });
 

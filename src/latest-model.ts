@@ -64,6 +64,17 @@ async function requestList(apiKey: string): Promise<ListedGeminiModel[]> {
   return models;
 }
 
+/** Whether Google refused the key itself. A key that is not valid gets HTTP 400 with this
+ *  reason in the answer, which the client hands on as the error's message; a blocked one
+ *  gets 403. https://aistudio.google.com/docs/api-errors, read on 2026-12-25. */
+function refusedKey(status: number, error: unknown): boolean {
+  return (
+    status === 401 ||
+    status === 403 ||
+    (error as Error).message.includes('"reason":"API_KEY_INVALID"')
+  );
+}
+
 async function readOnce(latest: Latest, apiKey: string): Promise<ListedGeminiModel[]> {
   try {
     const models = await requestList(apiKey);
@@ -87,7 +98,7 @@ async function readOnce(latest: Latest, apiKey: string): Promise<ListedGeminiMod
     throw refused
       ? new ModelListError(
           `Google refused to list its models (HTTP ${status}). ` +
-            (status === 401 || status === 403 ? "Check the API key." : "Try again later."),
+            (refusedKey(status, error) ? "Check the API key." : "Try again later."),
           status,
         )
       : new ModelListError("Google's model list could not be read. Try again later.");
