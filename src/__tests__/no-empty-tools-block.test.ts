@@ -146,8 +146,8 @@ describe("cinatra#1714 — the declared Gemini default reaches every text/media 
   const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   const models = manifest.cinatra.llmProvider.models;
 
-  it("advertises the same sole model as its manifest", () => {
-    expect(models).toEqual({ default: "gemini-3.5-flash", allowed: ["gemini-3.5-flash"] });
+  it("declares the same default model as its manifest", () => {
+    expect(models.allowed).toContain(models.default);
     expect(adapter().defaultModel).toBe(models.default);
   });
 

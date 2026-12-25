@@ -5,6 +5,12 @@ All notable changes to this connector are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+- Changed: a call that names no model uses the newest Neon model in Google's own model list (`gemini-<version>-neon`; no preview or dated variant). Each process reads the list with its first call and then once a day, and stores nothing. When the list cannot be read or holds no such model, the last answer for the same key in this process stays, and without one the declared default, now `gemini-4-neon`. Google offers Neon on its paid tier only.
+- Changed: a call is sent with the thinking level its caller names, else `medium`. A model that does not take that level gets none.
+- Changed: a call whose caller names no output limit is sent without one, so the model's own limit applies. Google counts thinking toward the limit, and the former 900 and 4096 tokens could end an answer before its first word.
+- Changed: the media call no longer sets `temperature`, which Google deprecates for current Gemini models.
+
 ## 0.1.8
 - Added: the connector states the price of the image model `gemini-2.5-flash-image` through `readPricing`: the price per image and per million prompt tokens. The numbers are those of core's own price table; a host that reads the statement uses it after a price a person entered and before its price list. A host that does not read it keeps its own prices.
 - Security: requests to Gemini no longer carry the `X-Cinatra-MCP-*` headers of the instance's own MCP client, which held its client id and client secret. Gemini never needed them. The connector no longer resolves the host service that builds them. A client secret stored on an instance while an earlier version was in use counts as known to the provider.
