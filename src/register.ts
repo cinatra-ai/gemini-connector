@@ -264,18 +264,15 @@ export function register(ctx: ExtensionHostContext): void {
     id: "currentConfig",
     handler: async (): Promise<Record<string, string>> => {
       await requireManage();
-      const { defaultModel } = getGeminiAPISettings();
-      if (defaultModel) return { defaultModel };
-      // "Latest" only with a saved key: the form loads the options of the select again
-      // when this value changes, so the select fills after the first key is saved.
-      return getGeminiAPIStatus().status === "connected" ? { defaultModel: LATEST_MODEL_OPTION } : {};
+      return { defaultModel: getGeminiAPISettings().defaultModel || LATEST_MODEL_OPTION };
     },
   });
 
-  /** The saved key. A failure to read it is told in our own words: the text of the
-   *  service that keeps the key can quote it. */
+  /** The saved key, read past the cache of the connection service, which can hold one
+   *  that was replaced. A failure to read it is told in our own words: the text of that
+   *  service can quote the key. */
   const savedKey = () =>
-    getConfiguredGeminiAPIKey().catch(() => {
+    getConfiguredGeminiAPIKey({ forceRefresh: true }).catch(() => {
       throw new Error("The saved Gemini key could not be read.");
     });
 

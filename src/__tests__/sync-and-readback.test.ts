@@ -241,6 +241,7 @@ describe("getConfiguredGeminiAPIKey — saved-pointer gate", () => {
     expect(getCredentials).toHaveBeenCalledWith(
       "cinatra-google-gemini",
       "cinatra-google-gemini",
+      undefined,
     );
   });
 
