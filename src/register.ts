@@ -41,6 +41,7 @@ import { readGeminiModelPrices } from "./model-prices";
 // `createAdapter()` factory through the `llm-provider-adapter` capability
 // instead of its in-core `providers/gemini.ts` switch.
 import { createGeminiProviderAdapter } from "./adapter/gemini-adapter";
+import { latestGeminiModel } from "./latest-model";
 
 /** The host-published action-guard service (value, NOT the SDK
  *  `requireExtensionAction` import — a runtime serverEntry graph rejects SDK
@@ -197,7 +198,7 @@ export function register(ctx: ExtensionHostContext): void {
       providerId: "gemini",
       createAdapter: async () => {
         const apiKey = await getConfiguredGeminiAPIKey();
-        return apiKey ? createGeminiProviderAdapter(apiKey) : null;
+        return apiKey ? createGeminiProviderAdapter(apiKey, await latestGeminiModel(apiKey)) : null;
       },
     } satisfies LlmProviderAdapterSurface,
   });
