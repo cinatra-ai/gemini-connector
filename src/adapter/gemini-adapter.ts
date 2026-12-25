@@ -37,8 +37,12 @@ import { BatchNotSupportedError } from "./adapter-floor";
 // Exec-plane S2 (cinatra#1707): the contractual sandbox tool name — Gemini
 // translation is a named function declaration; dispatch keys on this name.
 import { SANDBOX_EXECUTE_TOOL_NAME } from "./adapter-floor";
-
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
+import {
+  DECLARED_DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_EFFORT,
+  takesThinkingLevel,
+  type GeminiEffort,
+} from "../model-rules";
 
 /**
  * The image model `generateImage` falls back to when the caller names none.
@@ -299,24 +303,24 @@ function geminiToolsConfig(
     : {};
 }
 
+const THINKING_LEVELS: Record<GeminiEffort, ThinkingLevel> = {
+  low: ThinkingLevel.LOW,
+  medium: ThinkingLevel.MEDIUM,
+  high: ThinkingLevel.HIGH,
+};
+
 /**
- * The thinking config for a request, or nothing at all (cinatra#4474).
- *
- * `gemini-3.5-flash-lite` defaults to minimal thinking, and Google advises a
- * thinking level of medium or higher for tool calling. The level is set only
- * when the request declares at least one function and the model id starts
- * with `gemini-3.5-flash-lite` (the resource form `models/gemini-3.5-flash-lite`
- * counts as the same id): Gemini 2.5 models reject `thinkingLevel`, so every
- * other model, and every request without a declaration, gets no thinking
- * config.
+ * The thinking config for a request, or nothing at all (cinatra#6978): the
+ * effort the caller names, else medium. A model that does not take that level
+ * gets no thinking config and thinks at its own default, because Google answers
+ * a level a model does not support with an error.
  */
 function geminiThinkingConfig(
   model: string,
-  toolDefs: FunctionDeclaration[] | undefined,
+  effort: GeminiEffort = DEFAULT_GEMINI_EFFORT,
 ): { thinkingConfig: ThinkingConfig } | Record<string, never> {
-  const modelId = model.replace(/^models\//, "");
-  return toolDefs && toolDefs.length > 0 && modelId.startsWith("gemini-3.5-flash-lite")
-    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
+  return takesThinkingLevel(model, effort)
+    ? { thinkingConfig: { thinkingLevel: THINKING_LEVELS[effort] } }
     : {};
 }
 
@@ -416,12 +420,17 @@ function extractGeminiUsage(usageMetadata: unknown): LlmUsageData | undefined {
 // Provider adapter
 // ---------------------------------------------------------------------------
 
-export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter {
+/** `defaultModel` serves every call that names no model; `createAdapter()` in
+ *  `../register.ts` passes the latest model of the connector's class. */
+export function createGeminiProviderAdapter(
+  apiKey: string,
+  defaultModel: string = DECLARED_DEFAULT_GEMINI_MODEL,
+): LlmProviderAdapter {
   const client = createClient(apiKey);
 
   return {
     provider: "gemini",
-    defaultModel: DEFAULT_GEMINI_MODEL,
+    defaultModel,
 
     // The media input this provider accepts, stated by the adapter so the host
     // needs no list of its own (cinatra-ai/cinatra#5113). Plain data; a host that
@@ -440,7 +449,7 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
     // generate — non-streaming, with optional multi-step tool loop
     // -----------------------------------------------------------------------
     async generate(input: GenerateInput): Promise<LlmResponse> {
-      const resolvedModel = input.model ?? DEFAULT_GEMINI_MODEL;
+      const resolvedModel = input.model ?? defaultModel;
       const maxSteps = input.maxSteps ?? 1;
       const logLabel = input.logLabel ?? "gemini-generate";
 
@@ -473,7 +482,7 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
             maxOutputTokens: input.maxTokens ?? 900,
             responseMimeType: input.outputSchema ? "application/json" : undefined,
             responseJsonSchema: input.outputSchema,
-            ...geminiThinkingConfig(resolvedModel, toolDefs),
+            ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
           },
           ...geminiToolsConfig(toolDefs),
         };
@@ -490,7 +499,7 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
             responseJsonSchema: input.outputSchema,
             abortSignal: input.signal,
             ...geminiToolsConfig(toolDefs),
-            ...geminiThinkingConfig(resolvedModel, toolDefs),
+            ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
           },
         });
 
@@ -603,7 +612,7 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
     // stream — streaming with multi-step tool loop
     // -----------------------------------------------------------------------
     async stream(input: StreamInput): Promise<void> {
-      const resolvedModel = input.model ?? DEFAULT_GEMINI_MODEL;
+      const resolvedModel = input.model ?? defaultModel;
       const maxSteps = input.maxSteps ?? 6;
       const logLabel = input.logLabel ?? "gemini-stream";
 
@@ -641,7 +650,7 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
             maxOutputTokens: input.maxTokens ?? 4096,
             abortSignal: input.signal,
             ...geminiToolsConfig(toolDefs),
-            ...geminiThinkingConfig(resolvedModel, toolDefs),
+            ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
           },
         });
 
@@ -910,7 +919,7 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
       mimeType: string;
       logLabel?: string;
     }): Promise<LlmResponse> {
-      const resolvedModel = input.model ?? DEFAULT_GEMINI_MODEL;
+      const resolvedModel = input.model ?? defaultModel;
       const logLabel = input.logLabel ?? "gemini-media-generate";
 
       await writeGeminiLogFile({
@@ -935,9 +944,7 @@ export function createGeminiProviderAdapter(apiKey: string): LlmProviderAdapter 
             ],
           },
         ],
-        config: {
-          temperature: 0.2,
-        },
+        config: geminiThinkingConfig(resolvedModel),
       });
 
       // Extract usage metadata so the media

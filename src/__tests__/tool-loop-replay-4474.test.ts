@@ -25,9 +25,8 @@
  *   - a thought part (`thought: true`) with a signature comes back in place;
  *   - a `sandbox_execute` response carries its call id, and a call whose id is
  *     the empty string is answered without an id (the host gets the synthetic id);
- *   - `thinkingConfig.thinkingLevel` is `MEDIUM` for `gemini-3.5-flash-lite*`
- *     (also with the `models/` prefix) with at least one function declaration,
- *     and absent otherwise.
+ *   - `thinkingConfig.thinkingLevel` is the caller's effort, else `MEDIUM`, for
+ *     a model that takes it, and absent for one that does not (cinatra#6978).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -405,19 +404,28 @@ describe("cinatra#4474 — a sandbox_execute response carries its id; an empty i
 // thinkingConfig
 // ---------------------------------------------------------------------------
 
-describe("cinatra#4474 — thinkingLevel MEDIUM for gemini-3.5-flash-lite with tools", () => {
-  const runGenerate = async (model: string, tools: LlmTool[] | undefined) => {
+describe("cinatra#6978 — the effort of a call", () => {
+  const runGenerate = async (
+    model: string,
+    tools: LlmTool[] | undefined,
+    reasoningEffort?: "low" | "medium" | "high",
+  ) => {
     generateReplies = [[{ text: "hello" }]];
-    await adapter().generate({ model, system: "S", prompt: "hi", tools });
+    await adapter().generate({ model, system: "S", prompt: "hi", tools, reasoningEffort });
     return bodies[0];
   };
-  const runStream = async (model: string, tools: LlmTool[] | undefined) => {
+  const runStream = async (
+    model: string,
+    tools: LlmTool[] | undefined,
+    reasoningEffort?: "low" | "medium" | "high",
+  ) => {
     streamReplies = [[[{ text: "hello" }]]];
     await adapter().stream({
       model,
       system: "S",
       messages: [{ role: "user", content: "hi" }],
       tools,
+      reasoningEffort,
       maxSteps: 1,
       onTextDelta: () => {},
       onToolCall: () => {},
@@ -433,25 +441,36 @@ describe("cinatra#4474 — thinkingLevel MEDIUM for gemini-3.5-flash-lite with t
   const runners = { generate: runGenerate, stream: runStream };
 
   describe.each(Object.keys(runners) as Array<keyof typeof runners>)("%s", (path) => {
-    it.each(["gemini-3.5-flash-lite", "gemini-3.5-flash-lite-001", "models/gemini-3.5-flash-lite"])(
-      "sets thinkingLevel MEDIUM for %s with a function tool",
-      async (model) => {
-        const body = await runners[path](model, [lookupTool]);
+    it.each([
+      ["gemini-3.8-flash", undefined],
+      ["gemini-3.8-flash", [lookupTool]],
+      ["models/gemini-3.5-flash-lite", [selfMcpTool]],
+      ["gemini-helium", undefined],
+    ] as Array<[string, LlmTool[] | undefined]>)(
+      "sends medium to %s when the caller names no effort",
+      async (model, tools) => {
+        const body = await runners[path](model, tools);
         expect(body.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: "MEDIUM" });
       },
     );
 
-    const absent: Array<[string, string, LlmTool[] | undefined]> = [
-      ["gemini-2.5-flash with a function tool", "gemini-2.5-flash", [lookupTool]],
-      ["gemini-3.5-flash with a function tool", "gemini-3.5-flash", [lookupTool]],
-      ["gemini-3.5-flash-lite with omitted tools", "gemini-3.5-flash-lite", undefined],
-      ["gemini-3.5-flash-lite with tools: []", "gemini-3.5-flash-lite", []],
-      ["gemini-3.5-flash-lite with unsupported-only tools", "gemini-3.5-flash-lite", [selfMcpTool]],
-    ];
-    it.each(absent)("sets no thinking config for %s", async (_label, model, tools) => {
-      const body = await runners[path](model, tools);
-      expect(body.generationConfig?.thinkingConfig).toBeUndefined();
-      expect(JSON.stringify(body)).not.toContain("thinkingLevel");
+    it.each([
+      ["low", "LOW"],
+      ["high", "HIGH"],
+    ] as const)("keeps the caller's effort %s", async (effort, level) => {
+      const body = await runners[path]("gemini-3.8-flash", undefined, effort);
+      expect(body.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: level });
+    });
+
+    it.each([
+      ["gemini-2.5-flash", undefined],
+      ["gemini-2.5-flash", "high"],
+      ["gemini-3-pro-preview", "medium"],
+      ["gemini-3.1-flash-lite-image", undefined],
+      ["some-unknown-model", "low"],
+    ] as const)("sends no level to %s with effort %s", async (model, effort) => {
+      const body = await runners[path](model, [lookupTool], effort);
+      expect(JSON.stringify(body)).not.toContain("thinking");
     });
   });
 });

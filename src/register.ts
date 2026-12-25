@@ -41,6 +41,11 @@ import { readGeminiModelPrices } from "./model-prices";
 // `createAdapter()` factory through the `llm-provider-adapter` capability
 // instead of its in-core `providers/gemini.ts` switch.
 import { createGeminiProviderAdapter } from "./adapter/gemini-adapter";
+import {
+  forgetLatestGeminiModel,
+  refreshLatestGeminiModel,
+  resolveLatestGeminiModel,
+} from "./latest-model";
 
 /** The host-published action-guard service (value, NOT the SDK
  *  `requireExtensionAction` import — a runtime serverEntry graph rejects SDK
@@ -197,7 +202,9 @@ export function register(ctx: ExtensionHostContext): void {
       providerId: "gemini",
       createAdapter: async () => {
         const apiKey = await getConfiguredGeminiAPIKey();
-        return apiKey ? createGeminiProviderAdapter(apiKey) : null;
+        return apiKey
+          ? createGeminiProviderAdapter(apiKey, await resolveLatestGeminiModel(apiKey))
+          : null;
       },
     } satisfies LlmProviderAdapterSurface,
   });
@@ -263,6 +270,8 @@ export function register(ctx: ExtensionHostContext): void {
         input && typeof input === "object" ? (input as Record<string, unknown>) : {};
       const apiKey = typeof fields.apiKey === "string" ? fields.apiKey : "";
       await saveGeminiAPISettings({ apiKey });
+      // A new key can see other models, so its list is read now.
+      if (apiKey.trim()) await refreshLatestGeminiModel(apiKey.trim());
       return { banner: "saved" };
     },
   });
@@ -274,6 +283,7 @@ export function register(ctx: ExtensionHostContext): void {
     handler: async (): Promise<{ banner: string }> => {
       await requireManage();
       await clearGeminiAPISettings();
+      forgetLatestGeminiModel();
       return { banner: "cleared" };
     },
   });

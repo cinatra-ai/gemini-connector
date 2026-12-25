@@ -26,7 +26,10 @@ function activate(): Record<string, Impl> {
         "X-Cinatra-MCP-Client-Scope": "mcp",
       }),
     },
-    "@cinatra-ai/host:connector-config": { read: (_id: string, fallback: unknown) => fallback },
+    "@cinatra-ai/host:connector-config": {
+      read: (_id: string, fallback: unknown) => fallback,
+      write: () => {},
+    },
     "@cinatra-ai/host:runtime-mode": { isDevelopment: () => false },
     "nango-system": {
       isNangoConfigured: () => true,
@@ -111,6 +114,8 @@ beforeEach(async () => {
   };
   adapter = (await surface.createAdapter())!;
   expect(adapter).not.toBeNull();
+  // createAdapter() reads the model list; the cases below look at their own requests.
+  fetchMock.mockClear();
 });
 afterEach(() => {
   vi.unstubAllGlobals();

@@ -72,8 +72,8 @@
         "native_mcp": { "status": "unsupported" }
       },
       "models": {
-        "default": "gemini-3.5-flash",
-        "allowed": ["gemini-3.5-flash"]
+        "default": "gemini-3.8-flash",
+        "allowed": ["gemini-3.8-flash", "gemini-3.5-flash"]
       },
       "defaultCapable": true,
       "wizardEligible": false,
