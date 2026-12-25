@@ -3,7 +3,6 @@
 // process, one per key; nothing is stored. A list that cannot be read never stops
 // a call: the last answer of this process counts, else the declared default.
 
-import { createHash } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import { DECLARED_DEFAULT_GEMINI_MODEL, newestNeonModel } from "./model-rules";
 
@@ -19,7 +18,6 @@ type Latest = {
   reading: Promise<void> | null;
 };
 
-/** By a hash of the key, so that no key stays in memory after it was replaced. */
 const latestByKey = new Map<string, Latest>();
 
 async function readNewestListed(apiKey: string): Promise<string | null> {
@@ -51,11 +49,10 @@ async function readNewestListed(apiKey: string): Promise<string | null> {
 /** The latest model for this key. The first call of the process and then one call
  *  a day read the list. Never throws. */
 export async function latestGeminiModel(apiKey: string): Promise<string> {
-  const key = createHash("sha256").update(apiKey).digest("hex");
-  let latest = latestByKey.get(key);
+  let latest = latestByKey.get(apiKey);
   if (!latest) {
     latest = { model: DECLARED_DEFAULT_GEMINI_MODEL, readAt: null, reading: null };
-    latestByKey.set(key, latest);
+    latestByKey.set(apiKey, latest);
   }
   const entry = latest;
   if (!entry.reading && (entry.readAt === null || performance.now() - entry.readAt >= READ_INTERVAL_MS)) {
