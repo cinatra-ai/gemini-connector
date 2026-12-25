@@ -30,6 +30,8 @@ export type GeminiAPISettings = {
   apiKey?: string;
   lastSavedAt?: string;
   loggingEnabled?: boolean;
+  /** The default model a person chose; none means the latest one. */
+  defaultModel?: string;
 };
 
 export { GEMINI_LOG_CAPTURE_CHANNEL } from "./log-capture-channel";
@@ -147,6 +149,7 @@ export function getGeminiAPISettings() {
     // preserve "unset" so the runtime-mode default applies. The EFFECTIVE
     // on/off state is exposed by getGeminiLoggingSettings().
     loggingEnabled: settings.loggingEnabled,
+    defaultModel: settings.defaultModel,
   } satisfies GeminiAPISettings;
 }
 
@@ -249,6 +252,7 @@ export async function saveGeminiAPISettings(input: {
     // never chosen so the runtime-mode default (OFF in production) applies —
     // never silently persist default-on.
     loggingEnabled: current.loggingEnabled,
+    defaultModel: current.defaultModel,
   };
   writeSettings(nextSettings);
   return nextSettings;
@@ -259,6 +263,11 @@ export async function saveGeminiLoggingSettings(enabled: boolean) {
     ...readSettings(),
     loggingEnabled: enabled,
   });
+}
+
+/** Keeps the model a person chose, or ends the choice when none is given. */
+export function saveDefaultGeminiModel(defaultModel: string | undefined) {
+  writeSettings({ ...readSettings(), defaultModel });
 }
 
 export async function clearGeminiAPISettings() {
