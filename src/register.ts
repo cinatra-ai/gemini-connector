@@ -264,7 +264,11 @@ export function register(ctx: ExtensionHostContext): void {
     id: "currentConfig",
     handler: async (): Promise<Record<string, string>> => {
       await requireManage();
-      return { defaultModel: getGeminiAPISettings().defaultModel || LATEST_MODEL_OPTION };
+      const { defaultModel } = getGeminiAPISettings();
+      if (defaultModel) return { defaultModel };
+      // "Latest" only with a saved key: the form loads the options of the select again
+      // when this value changes, so the select fills after the first key is saved.
+      return getGeminiAPIStatus().status === "connected" ? { defaultModel: LATEST_MODEL_OPTION } : {};
     },
   });
 
@@ -318,7 +322,7 @@ export function register(ctx: ExtensionHostContext): void {
       const apiKey = typeof fields.apiKey === "string" ? fields.apiKey : "";
       await saveGeminiAPISettings({ apiKey }).catch((error) => {
         // The text of the service that keeps the key can quote it.
-        throw withoutKey(error, apiKey.trim());
+        throw withoutKey(error, apiKey);
       });
       const model = typeof fields.defaultModel === "string" ? fields.defaultModel : "";
       if (model === LATEST_MODEL_OPTION) {

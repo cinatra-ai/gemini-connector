@@ -38,6 +38,8 @@ let settings: Record<string, unknown>;
 /** How Google answers a call to a model. */
 let answer: () => Response | Promise<Response>;
 let createAdapter: () => Promise<LlmProviderAdapter | null>;
+/** Whether a key is saved on the setup page. */
+let hasKey: boolean;
 let uiAction: (id: string, input?: unknown) => Promise<unknown>;
 
 const json = (body: unknown, status = 200) =>
@@ -99,13 +101,15 @@ async function startProcess() {
     "@cinatra-ai/host:extension-action-guard": { require: async () => {} },
     "nango-system": {
       isNangoConfigured: () => true,
-      getPrimarySavedNangoConnection: () => ({ providerConfigKey: "p", connectionId: "c" }),
+      getPrimarySavedNangoConnection: () => (hasKey ? { providerConfigKey: "p", connectionId: "c" } : null),
       getNangoCredentials: () => keyLookup(),
       providerConfigKeys: { gemini: "p" },
       connectionIds: { gemini: "c" },
       ensureNangoIntegration: async () => {},
       importNangoConnection: async () => {},
-      saveNangoConnectionRecord: async () => {},
+      saveNangoConnectionRecord: async () => {
+        hasKey = true;
+      },
     },
   };
   register({
@@ -138,6 +142,7 @@ beforeEach(async () => {
   listReads = [];
   requests = [];
   settings = {};
+  hasKey = true;
   answer = () => json(reply("ok"));
   useKey("made-up-key");
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -414,6 +419,17 @@ describe("a chosen model", () => {
     expect(await defaultModel()).toBe("gemini-4-neon");
   });
 
+  it("is shown only with a saved key, so the form loads the select again after the first one", async () => {
+    hasKey = false;
+    expect(await uiAction("currentConfig")).toEqual({});
+    expect(await uiAction("saveConnection", { apiKey: "made-up-key" })).toEqual({ banner: "saved" });
+    expect(await uiAction("currentConfig")).toEqual({ defaultModel: "latest" });
+    // A choice is shown in any case.
+    hasKey = false;
+    settings = { defaultModel: "gemini-3.8-flash" };
+    expect(await uiAction("currentConfig")).toEqual({ defaultModel: "gemini-3.8-flash" });
+  });
+
   it("comes first in the select, so a form that could not load the saved values keeps it", async () => {
     settings = { defaultModel: "gemini-3.8-flash" };
     const { options } = (await uiAction("listModels")) as { options: Array<{ value: string; label: string }> };
@@ -663,6 +679,9 @@ it("withoutKey cleans an error in place, its stack and its cause included, and c
   expect(withoutKey(body, "made-up-key")).toEqual({ a: ["[API key]", 1, null] });
   expect(body.a[0]).toBe("made-up-key");
   expect(withoutKey("text", undefined)).toBe("text");
+  // A key saved with blanks around it is quoted without them, and blanks alone are no key.
+  expect(withoutKey("bad key made-up-key.", " made-up-key\n")).toBe("bad key [API key].");
+  expect(withoutKey("a text", " ")).toBe("a text");
   // The runtime's own error of an aborted call has a read-only message.
   const aborted = new AbortController();
   aborted.abort();

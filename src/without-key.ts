@@ -11,10 +11,12 @@ const MARK = "[API key]";
  * so it stays the same error with its class, status and code; the rest is copied.
  */
 export function withoutKey<T>(value: T, apiKey: string | undefined): T {
-  if (!apiKey) return value;
+  // Google can quote a key without the blanks it was saved with.
+  const key = apiKey?.trim();
+  if (!key) return value;
   const seen = new Set<unknown>();
   const clean = (part: unknown): unknown => {
-    if (typeof part === "string") return part.split(apiKey).join(MARK);
+    if (typeof part === "string") return part.split(key).join(MARK);
     if (part === null || typeof part !== "object" || seen.has(part)) return part;
     if (part instanceof Error) {
       seen.add(part);
