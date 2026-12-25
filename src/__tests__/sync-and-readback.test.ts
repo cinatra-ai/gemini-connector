@@ -61,7 +61,6 @@ beforeEach(() => {
   CONFIG_STORE = {};
   // Wire injected host deps (boot does this in register-transport-connectors).
   registerGeminiConnector({
-    deleteConnectorConfigFromDatabase: () => {},
     readConnectorConfigFromDatabase: <T>(key: string, fallback: T): T =>
       (CONFIG_STORE[key] as T) ?? fallback,
     writeConnectorConfigToDatabase: (key: string, value: unknown) => {

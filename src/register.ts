@@ -95,7 +95,6 @@ export function register(ctx: ExtensionHostContext): void {
       config().read(connectorId, fallback),
     writeConnectorConfigToDatabase: (connectorId, value) =>
       config().write(connectorId, value),
-    deleteConnectorConfigFromDatabase: (connectorId) => config().delete(connectorId),
     // Resolved LAZILY at call time (probe-safe): gates the dev-only default-on
     // for request/response body logging.
     isAppDevelopmentMode: () => runtimeMode().isDevelopment(),
@@ -268,11 +267,8 @@ export function register(ctx: ExtensionHostContext): void {
         input && typeof input === "object" ? (input as Record<string, unknown>) : {};
       const apiKey = typeof fields.apiKey === "string" ? fields.apiKey : "";
       await saveGeminiAPISettings({ apiKey });
-      // A new key can see other models, so its list is read now.
-      if (apiKey.trim()) {
-        startNewGeminiConnection();
-        await resolveLatestGeminiModel(getConfiguredGeminiAPIKey);
-      }
+      // A new key can see other models: the first call after this reads its list.
+      if (apiKey.trim()) startNewGeminiConnection();
       return { banner: "saved" };
     },
   });

@@ -79,8 +79,6 @@ export interface GeminiConnectorDeps {
   readConnectorConfigFromDatabase: <T>(connectorId: string, fallback: T) => T;
   /** Write this connector's persisted settings. */
   writeConnectorConfigToDatabase: (connectorId: string, value: unknown) => void;
-  /** Remove a row of this connector. */
-  deleteConnectorConfigFromDatabase: (connectorId: string) => void;
   /** True in the app's development runtime mode (host `@/lib/runtime-mode`).
    *  Gates the dev-only default-on for request/response body logging: unset
    *  logging defaults OFF in production, ON in development. */

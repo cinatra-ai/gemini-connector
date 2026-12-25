@@ -150,7 +150,7 @@ describe("gemini-connector register(ctx) — schema-config named actions", () =>
     expect(require).toHaveBeenCalledWith("@cinatra-ai/gemini-connector", "manage");
     expect(mocks.saveGeminiAPISettings).toHaveBeenCalledWith({ apiKey: "AIza-xyz" });
     expect(mocks.startNewGeminiConnection).toHaveBeenCalledOnce();
-    expect(mocks.resolveLatestGeminiModel).toHaveBeenCalledOnce();
+    expect(mocks.resolveLatestGeminiModel).not.toHaveBeenCalled();
     expect(r).toEqual({ banner: "saved" });
   });
 
