@@ -16,7 +16,11 @@ import { _resetGeminiDepsForTests } from "../deps";
 
 type Impl = Record<string, unknown>;
 
+/** A key of its own for each activation: the model list is read once a day per key. */
+let activations = 0;
+
 function activate(): Record<string, Impl> {
+  const apiKey = `gemini-key-${++activations}`;
   const services: Record<string, unknown> = {
     "@cinatra-ai/host:mcp-self-client": {
       buildHeaders: () => ({
@@ -26,12 +30,15 @@ function activate(): Record<string, Impl> {
         "X-Cinatra-MCP-Client-Scope": "mcp",
       }),
     },
-    "@cinatra-ai/host:connector-config": { read: (_id: string, fallback: unknown) => fallback },
+    "@cinatra-ai/host:connector-config": {
+      read: (_id: string, fallback: unknown) => fallback,
+      write: () => {},
+    },
     "@cinatra-ai/host:runtime-mode": { isDevelopment: () => false },
     "nango-system": {
       isNangoConfigured: () => true,
       getPrimarySavedNangoConnection: () => ({ providerConfigKey: "p", connectionId: "c" }),
-      getNangoCredentials: async () => ({ apiKey: "gemini-key" }),
+      getNangoCredentials: async () => ({ apiKey }),
     },
   };
   const registered: Record<string, Impl> = {};
@@ -76,7 +83,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
     });
   }
   if (url.includes(":generateContent")) return json(ANSWER);
-  return json({ models: [{ name: "models/gemini-3.5-flash" }] });
+  return json({ models: [{ name: "models/gemini-4-neon" }] });
 });
 
 /** Each request sent: method and path, then its sorted lower-case header names. */
@@ -111,6 +118,9 @@ beforeEach(async () => {
   };
   adapter = (await surface.createAdapter())!;
   expect(adapter).not.toBeNull();
+  // createAdapter() reads the model list; the cases below look at their own requests.
+  expect(sentRequests()).toEqual([["GET /v1beta/models", BASE]]);
+  fetchMock.mockClear();
 });
 afterEach(() => {
   vi.unstubAllGlobals();
