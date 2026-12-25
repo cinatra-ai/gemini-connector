@@ -153,7 +153,9 @@ export function getGeminiAPISettings() {
   } satisfies GeminiAPISettings;
 }
 
-export async function getConfiguredGeminiAPIKey() {
+/** The key the calls use. `forceRefresh` reads it past the cache of the connection
+ *  service, for a comparison with a key that was read before. */
+export async function getConfiguredGeminiAPIKey(opts?: { forceRefresh?: boolean }) {
   const nango = geminiNango();
   if (!nango.isConfigured()) {
     return null;
@@ -174,6 +176,7 @@ export async function getConfiguredGeminiAPIKey() {
   const credentials = await nango.getCredentials(
     savedConnection.providerConfigKey,
     savedConnection.connectionId,
+    opts,
   );
 
   // Shared extractor accepts both `{ apiKey }` object shape and raw-string

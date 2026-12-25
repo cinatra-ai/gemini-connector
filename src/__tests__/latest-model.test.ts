@@ -40,6 +40,8 @@ let answer: () => Response | Promise<Response>;
 let createAdapter: () => Promise<LlmProviderAdapter | null>;
 /** Whether a key is saved on the setup page. */
 let hasKey: boolean;
+/** The key the connection service keeps in its cache. */
+let cachedKey: string | null;
 let uiAction: (id: string, input?: unknown) => Promise<unknown>;
 
 const json = (body: unknown, status = 200) =>
@@ -102,7 +104,9 @@ async function startProcess() {
     "nango-system": {
       isNangoConfigured: () => true,
       getPrimarySavedNangoConnection: () => (hasKey ? { providerConfigKey: "p", connectionId: "c" } : null),
-      getNangoCredentials: () => keyLookup(),
+      // Answers from its cache, when that holds a key, unless the caller asks for a fresh read.
+      getNangoCredentials: async (_provider: string, _connection: string, opts?: { forceRefresh?: boolean }) =>
+        cachedKey && !opts?.forceRefresh ? { apiKey: cachedKey } : keyLookup(),
       providerConfigKeys: { gemini: "p" },
       connectionIds: { gemini: "c" },
       ensureNangoIntegration: async () => {},
@@ -143,6 +147,7 @@ beforeEach(async () => {
   requests = [];
   settings = {};
   hasKey = true;
+  cachedKey = null;
   answer = () => json(reply("ok"));
   useKey("made-up-key");
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -419,15 +424,15 @@ describe("a chosen model", () => {
     expect(await defaultModel()).toBe("gemini-4-neon");
   });
 
-  it("is shown only with a saved key, so the form loads the select again after the first one", async () => {
+  it("or Latest is the value of the form, also without a key, and the list is not read for it", async () => {
     hasKey = false;
-    expect(await uiAction("currentConfig")).toEqual({});
-    expect(await uiAction("saveConnection", { apiKey: "made-up-key" })).toEqual({ banner: "saved" });
     expect(await uiAction("currentConfig")).toEqual({ defaultModel: "latest" });
-    // A choice is shown in any case.
-    hasKey = false;
+    // The first save sends that value, and the latest model stays the default.
+    expect(await uiAction("saveConnection", { apiKey: "made-up-key", defaultModel: "latest" })).toEqual({ banner: "saved" });
+    expect(settings).not.toHaveProperty("defaultModel");
     settings = { defaultModel: "gemini-3.8-flash" };
     expect(await uiAction("currentConfig")).toEqual({ defaultModel: "gemini-3.8-flash" });
+    expect(listReads).toEqual([]);
   });
 
   it("comes first in the select, so a form that could not load the saved values keeps it", async () => {
@@ -534,7 +539,15 @@ describe("a chosen model", () => {
     expect(inspect(error)).not.toContain("made-up-key");
   });
 
-  it("is not made when the key is replaced while its list is read", async () => {
+  it("is offered for and checked with the key another person has just saved, not a cached one", async () => {
+    cachedKey = "earlier-made-up-key";
+    await uiAction("listModels");
+    expect(await uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).toEqual({ banner: "saved" });
+    expect(listReads).toEqual(["made-up-key", "made-up-key"]);
+  });
+
+  it.each([null, "made-up-key"])("is not made when the key is replaced while its list is read (cached: %s)", async (cached) => {
+    cachedKey = cached;
     const { opened, open } = gate();
     listGate = opened;
     const saved = uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" });
