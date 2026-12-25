@@ -96,8 +96,11 @@ beforeEach(async () => {
     if (pathname.endsWith("/models")) {
       const answer = listed;
       listReads.push(new Headers(init?.headers).get("x-goog-api-key"));
-      await listGate;
-      if (answer === "unreadable") return json({ error: { code: 403, message: "no list" } }, 403);
+      await new Promise<void>((resolve, reject) => {
+        void listGate.then(resolve);
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+      if (answer === "unreadable") return json({ error: { code: 503, message: "made-up-key has no list" } }, 503);
       return json({ models: answer.map((id) => ({ name: `models/${id}` })) });
     }
     requests.push({ path: pathname, body: JSON.parse(String(init?.body)) });
@@ -221,6 +224,28 @@ describe("the default model of a call that names none", () => {
     listed = [...LISTED, "gemini-9.1-neon"];
     vi.advanceTimersByTime(DAY_MS);
     expect(await defaultModel()).toBe("gemini-9.1-neon");
+  });
+
+  it("does not wait for the list longer than five seconds", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    listGate = new Promise(() => {});
+    const model = defaultModel();
+    await vi.waitFor(() => expect(listReads).toHaveLength(1));
+    limit.abort(new DOMException("too late", "TimeoutError"));
+    expect(await model).toBe(DECLARED_DEFAULT_GEMINI_MODEL);
+    expect(timeout.mock.calls).toEqual([[5_000]]);
+  });
+
+  it("leaves the key out of the log line about a failed read", async () => {
+    listed = "unreadable";
+    await defaultModel();
+    useKey("made-up-key\nsecond line");
+    await defaultModel();
+    const lines = vi.mocked(console.warn).mock.calls.map((line) => line.join(" "));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("HTTP 503");
+    expect(lines.join()).not.toContain("made-up-key");
   });
 
   it("belongs to the key: another key reads its own list and does not take over the former answer", async () => {
