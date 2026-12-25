@@ -45,7 +45,8 @@ export class ModelListError extends Error {
 }
 
 /** Asks Google for the list and keeps the models for text. An answer that is no readable
- *  list, or that names no model, is an error: it says nothing about the models of the key. */
+ *  list, or that names no model or holds a blank name, is an error: it says nothing about the
+ *  models of the key. */
 async function requestList(apiKey: string): Promise<ListedGeminiModel[]> {
   const pager = await new GoogleGenAI({ apiKey }).models.list({
     config: { pageSize: 1000, abortSignal: AbortSignal.timeout(READ_TIMEOUT_MS) },
@@ -53,10 +54,10 @@ async function requestList(apiKey: string): Promise<ListedGeminiModel[]> {
   const models: ListedGeminiModel[] = [];
   let named = 0;
   for await (const { name, displayName, supportedActions } of pager) {
-    if (!name) throw new SyntaxError("a model without a name");
+    const id = name?.replace(/^models\//, "").trim();
+    if (!id) throw new SyntaxError("a model without a name");
     named += 1;
     if (supportedActions && !supportedActions.includes("generateContent")) continue;
-    const id = name.replace(/^models\//, "");
     models.push({ id, name: displayName || id });
   }
   if (named === 0) throw new SyntaxError("no model list");
@@ -84,7 +85,11 @@ async function readOnce(latest: Latest, apiKey: string): Promise<ListedGeminiMod
       refused ? `HTTP ${status}` : error instanceof Error ? error.name : "unknown error",
     );
     throw refused
-      ? new ModelListError(`Google refused to list its models (HTTP ${status}). Check the API key.`, status)
+      ? new ModelListError(
+          `Google refused to list its models (HTTP ${status}). ` +
+            (status === 401 || status === 403 ? "Check the API key." : "Try again later."),
+          status,
+        )
       : new ModelListError("Google's model list could not be read. Try again later.");
   } finally {
     latest.readAt = performance.now();

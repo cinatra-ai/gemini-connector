@@ -45,7 +45,7 @@ import {
   takesThinkingLevel,
   type GeminiEffort,
 } from "../model-rules";
-import { withoutKey } from "../without-key";
+import { guardExits } from "../without-key";
 
 /**
  * The image model `generateImage` falls back to when the caller names none.
@@ -445,16 +445,15 @@ function endingOf(response: GenerateContentResponse | undefined): Ending {
 }
 
 /**
- * The error of a call as a person may read it (cinatra#6978): never with the key in it,
- * which the message of a rejected request header or of Google can quote. When Google
+ * The error of a call as a person may read it (cinatra#6978). `guardExits` takes the key
+ * out of it, as out of every other error. When Google
  * refuses the default model and offers it on its paid tier only, the error says so and
  * where to choose another one. Google does not document which error a key of the free
  * tier gets, so the sentence names the tier as a condition.
  */
-function readableError(error: unknown, apiKey: string, model: string, defaultModel: string): unknown {
+function readableError(error: unknown, model: string, defaultModel: string): unknown {
   if (!(error instanceof Error)) return error;
   const { status } = error as { status?: unknown };
-  withoutKey(error, apiKey);
   if (model === defaultModel && needsPaidTier(model) && (status === 403 || status === 429)) {
     error.message =
       `Google refused the model "${model}" for this API key (HTTP ${status}) and offers it on its paid tier only: ` +
@@ -471,10 +470,10 @@ export function createGeminiProviderAdapter(
 ): LlmProviderAdapter {
   const client = createClient(apiKey);
   const refuse = (model: string) => (error: unknown) => {
-    throw readableError(error, apiKey, model, defaultModel);
+    throw readableError(error, model, defaultModel);
   };
 
-  return {
+  const adapter: LlmProviderAdapter = {
     provider: "gemini",
     defaultModel,
 
@@ -740,7 +739,7 @@ export function createGeminiProviderAdapter(
             }
           }
         } catch (error) {
-          const readable = readableError(error, apiKey, resolvedModel, defaultModel);
+          const readable = readableError(error, resolvedModel, defaultModel);
           input.onError(readable instanceof Error ? readable : new Error("Gemini stream failed"));
           break;
         }
@@ -866,7 +865,7 @@ export function createGeminiProviderAdapter(
           displayName: input.filename,
           mimeType: input.mimeType,
         },
-      }).catch(refuse(""));
+      });
 
       // The Gemini Files API returns BOTH a resource `name` (`files/<id>`) and a request
       // `uri` (`https://…/v1beta/files/<id>`). A `fileData.fileUri` part
@@ -1170,6 +1169,8 @@ export function createGeminiProviderAdapter(
     async downloadBatchResults() { throw new BatchNotSupportedError("gemini"); },
     async cancelBatch() { throw new BatchNotSupportedError("gemini"); },
   };
+  // The one place through which an error of Google reaches a caller.
+  return guardExits(adapter, apiKey);
 }
 
 // ---------------------------------------------------------------------------

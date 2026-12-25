@@ -159,7 +159,7 @@ beforeEach(async () => {
         })),
       });
     }
-    requests.push({ path: pathname, body: JSON.parse(String(init?.body)) });
+    requests.push({ path: pathname, body: typeof init?.body === "string" ? JSON.parse(init.body) : {} });
     return answer();
   });
   await startProcess();
@@ -432,6 +432,8 @@ describe("a chosen model", () => {
     ["no list", () => json({})],
     ["a list without a model", () => json({ models: [] })],
     ["entries without a name", () => json({ models: [{ name: "models/gemini-3.8-flash" }, {}] })],
+    ["a blank name alone", () => json({ models: [{ name: " " }] })],
+    ["a blank name among others", () => json({ models: [{ name: "models/gemini-3.8-flash" }, { name: "models/ " }] })],
   ])("stays, and nothing is saved, when Google answers with %s", async (_case, list) => {
     settings = { defaultModel: "gemini-3.6-flash" };
     listed = list;
@@ -474,10 +476,19 @@ describe("a chosen model", () => {
     expect(await uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).toEqual({
       banner: "error",
       message:
-        "The default model was not changed: Google refused to list its models (HTTP 503). Check the API key.",
+        "The default model was not changed: Google refused to list its models (HTTP 503). Try again later.",
     });
     expect(settings).not.toHaveProperty("defaultModel");
     await expect(uiAction("listModels")).rejects.toThrow(/^Google refused to list its models \(HTTP 503\)/);
+  });
+
+  it.each([
+    [401, "Check the API key."],
+    [403, "Check the API key."],
+    [429, "Try again later."],
+  ])("an error of the list with status %s says: %s", async (status, advice) => {
+    listed = () => json({ error: { code: status, message: "no" } }, status);
+    await expect(uiAction("listModels")).rejects.toThrow(`(HTTP ${status}). ${advice}`);
   });
 
   it("an error of the service that keeps the key does not show the key", async () => {
@@ -561,6 +572,55 @@ describe.each(calls)("an error of %s", (_name, run) => {
     expect(error).toBeInstanceOf(Error);
     expect(`${error.message} ${error.stack} ${String(error.cause)}`).not.toMatch(/made-up-key|second line/);
     expect(requests).toEqual([]);
+  });
+});
+
+describe("an error of every method of the adapter", () => {
+  const file = { content: Buffer.from("x"), filename: "f.txt", mimeType: "text/plain" };
+  const exits: Record<string, (adapter: LlmProviderAdapter) => Promise<unknown>> = {
+    generate: calls[0][1],
+    generateFromMediaFile: calls[1][1],
+    stream: calls[2][1],
+    generateImage: (a) => a.generateImage!({ prompt: "u" }),
+    uploadFile: (a) => a.uploadFile!(file),
+    listModels: (a) => a.listModels!(),
+  };
+  const failure = async (name: string) => exits[name]((await createAdapter())!).then(() => null, (error) => error);
+  /** Google answers an upload in two steps, then says the state of the file. */
+  const upload = (...states: Array<() => Response>) => {
+    const answers = [
+      () => new Response(null, { headers: { "x-goog-upload-url": "https://up.example/upload" } }),
+      () =>
+        new Response(JSON.stringify({ file: { name: "files/f", uri: "https://f.example/files/f", state: "PROCESSING" } }), {
+          headers: { "x-goog-upload-status": "final" },
+        }),
+      ...states,
+    ];
+    answer = () => answers.shift()!();
+  };
+
+  it("has a test for each of them", async () => {
+    const methods = Object.entries((await createAdapter())!).filter(([, member]) => typeof member === "function");
+    // `deleteFile` tells no error to anybody, and Google is not asked for a batch.
+    const named = methods.map(([name]) => name).filter((name) => name !== "deleteFile" && !/batch/i.test(name));
+    expect(named.sort()).toEqual(Object.keys(exits).sort());
+  });
+
+  it.each(Object.keys(exits))("does not show the key when %s fails", async (name) => {
+    listed = answer = () => json({ error: { code: 400, message: "bad key made-up-key" } }, 400);
+    const error = await failure(name);
+    expect(error).toMatchObject({ status: 400, message: expect.stringContaining("[API key]") });
+    expect(inspect(error, { depth: 9, showHidden: true })).not.toContain("made-up-key");
+  });
+
+  it.each([
+    ["cannot be read", () => json({ error: { code: 400, message: "bad key made-up-key" } }, 400)],
+    ["is a failure", () => json({ name: "files/f", state: "FAILED", error: { message: "bad key made-up-key" } })],
+  ])("does not show the key when the state of an uploaded file %s", async (_case, state) => {
+    upload(state);
+    const error = await failure("uploadFile");
+    expect(error.message).toContain("bad key [API key]");
+    expect(inspect(error, { depth: 9, showHidden: true })).not.toContain("made-up-key");
   });
 });
 
