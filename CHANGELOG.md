@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changed: an answer that did not end by itself is reported in a plain call, the media call and a stream: `status` and `incompleteReason` carry Google's finish reason, a stream ends with an error, and no tool call of such an answer runs.
 - Changed: when Google refuses the default model and offers it on its paid tier only, the error says so and names this setup page.
 - Fixed: a thinking level the caller names also reaches a moving alias such as `gemini-flash-latest`.
-- Fixed: an answer of the model list that cannot be read is an error. It never counts as an empty list.
+- Fixed: an answer of the model list that cannot be read, or that holds a blank name, is an error. It never counts as a list.
+- Changed: the error of the model list names the API key only when Google refused the key (HTTP 400 with the reason `API_KEY_INVALID`, 401 and 403).
 - Security: the error of a call no longer holds the API key, which a rejected request header can quote.
 - Changed: a call whose caller names no output limit is sent without one, so the model's own limit applies. Google counts thinking toward the limit, and the former 900 and 4096 tokens could end an answer before its first word.
 - Changed: the media call no longer sets `temperature`, which Google deprecates for current Gemini models.
