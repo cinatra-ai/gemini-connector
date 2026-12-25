@@ -5,6 +5,10 @@ All notable changes to this connector are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Changed: `cinatra/logo.svg` is now the current multi-colour Gemini mark.
+
 ## 0.1.8
 - Added: the connector states the price of the image model `gemini-2.5-flash-image` through `readPricing`: the price per image and per million prompt tokens. The numbers are those of core's own price table; a host that reads the statement uses it after a price a person entered and before its price list. A host that does not read it keeps its own prices.
 - Security: requests to Gemini no longer carry the `X-Cinatra-MCP-*` headers of the instance's own MCP client, which held its client id and client secret. Gemini never needed them. The connector no longer resolves the host service that builds them. A client secret stored on an instance while an earlier version was in use counts as known to the provider.
