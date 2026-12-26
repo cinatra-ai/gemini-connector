@@ -221,13 +221,11 @@ export class ConnectionChangeError extends Error {}
 const changeKey = Symbol.for("@cinatra-ai/gemini-connector:connection-changes");
 type Changes = {
   end: Promise<void>;
-  clearing: Set<Promise<void>>;
   disconnects: number;
   lastRemoved: number;
 };
 const changes = ((globalThis as typeof globalThis & { [changeKey]?: Changes })[changeKey] ??= {
   end: Promise.resolve(),
-  clearing: new Set<Promise<void>>(),
   disconnects: 0,
   lastRemoved: 0,
 });
@@ -321,10 +319,10 @@ export async function clearGeminiAPISettings() {
   const warning = "Gemini is disconnected here. The copy of the key at the connection service may still exist.";
 
   const attempt = ++changes.disconnects;
-  let settingsLeft = false;
+  let localFailed = false;
   async function disconnectLocally() {
     try {
-      await within(nango.clearConnectionRecords("gemini"), 5_000, removalError);
+      await nango.clearConnectionRecords("gemini");
     } catch {
       throw new ConnectionChangeError(removalError);
     }
@@ -333,33 +331,40 @@ export async function clearGeminiAPISettings() {
       writeSettings({ loggingEnabled: readSettings().loggingEnabled });
     } catch {
       // The copy is still deleted: a second try no longer knows its id.
-      settingsLeft = true;
+      localFailed = true;
     }
   }
 
   const local = disconnectLocally();
-  // A failed clear must not cancel a save.
-  changes.clearing.add(local);
   const deletion = queueChange(async (previous) => {
     await local;
     await previous;
-    const { providerConfigKeys, connectionIds } = nango;
-    // The pointer can name another connection than a save that was running.
-    for (const id of new Set([saved?.connectionId ?? connectionIds.gemini, connectionIds.gemini])) {
-      await nango.deleteConnection(saved?.providerConfigKey ?? providerConfigKeys.gemini, id);
+    // An earlier save may have finished writing its pointer after the local clear.
+    try {
+      if (nango.getPrimarySavedConnection("gemini")) await nango.clearConnectionRecords("gemini");
+    } catch {
+      localFailed = true;
+      return;
+    }
+
+    const provider = nango.providerConfigKeys.gemini;
+    const id = nango.connectionIds.gemini;
+    try {
+      if (saved && (saved.providerConfigKey !== provider || saved.connectionId !== id)) {
+        await nango.deleteConnection(saved.providerConfigKey, saved.connectionId);
+      }
+    } finally {
+      await nango.deleteConnection(provider, id);
     }
   });
-  try {
-    await local;
-  } finally {
-    changes.clearing.delete(local);
-  }
+  await local;
+  if (Date.now() >= deadline) throw new ConnectionChangeError(warning);
   try {
     await within(deletion, deadline - Date.now(), warning);
   } catch {
     throw new ConnectionChangeError(warning);
   }
-  if (settingsLeft) throw new ConnectionChangeError(removalError);
+  if (localFailed) throw new ConnectionChangeError(removalError);
 }
 
 export async function syncGeminiAPISettingsToNango(input: {
@@ -403,7 +408,6 @@ async function importKey<T>(trimmedInput: string, start: number, commit: () => T
     );
   }
 
-  while (changes.clearing.size) await Promise.allSettled(changes.clearing);
   checkDisconnects(start);
   await nango.saveConnectionRecord(
     "gemini",
@@ -414,10 +418,6 @@ async function importKey<T>(trimmedInput: string, start: number, commit: () => T
     },
     { multiple: false },
   );
-  while (changes.clearing.size) await Promise.allSettled(changes.clearing);
-  if (changes.lastRemoved > start) {
-    await nango.clearConnectionRecords("gemini").catch(() => {});
-  }
   checkDisconnects(start);
   return commit();
 }

@@ -290,6 +290,8 @@ describe("Gemini connection changes", () => {
   const record = { providerConfigKey: id, connectionId: id };
   const warning = "Gemini is disconnected here. The copy of the key at the connection service may still exist.";
   const removed = "The Gemini connection was removed meanwhile. Nothing was saved.";
+  const pair = (provider: unknown, connection: unknown) => JSON.stringify([provider, connection]);
+  const current = pair(id, id);
   const keys = new Map<string, string>();
   let pointer: typeof record | null;
   let pause: string;
@@ -297,7 +299,7 @@ describe("Gemini connection changes", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    keys.set(id, "old");
+    keys.set(current, "old");
     pointer = record;
     CONFIG_STORE.gemini = { defaultModel: "chosen", loggingEnabled: false };
     pause = "";
@@ -306,12 +308,12 @@ describe("Gemini connection changes", () => {
     getPrimarySavedConnection.mockImplementation(() => pointer);
     importConnection.mockImplementation(async (input) => {
       if (pause === "import") await gate;
-      const { connectionId, credentials } = input as { connectionId: string; credentials: { apiKey: string } };
-      keys.set(connectionId, credentials.apiKey);
+      const { providerConfigKey, connectionId, credentials } = input as typeof record & { credentials: { apiKey: string } };
+      keys.set(pair(providerConfigKey, connectionId), credentials.apiKey);
     });
-    getCredentials.mockImplementation(async (_, connectionId) => {
+    getCredentials.mockImplementation(async (provider, connectionId) => {
       if (pause === "readback") await gate;
-      return { apiKey: keys.get(String(connectionId)) };
+      return { apiKey: keys.get(pair(provider, connectionId)) };
     });
     saveConnectionRecord.mockImplementation(async (_, value) => {
       if (pause === "pointer") await gate;
@@ -321,9 +323,9 @@ describe("Gemini connection changes", () => {
       if (pause === "clear") await gate;
       pointer = null;
     });
-    deleteConnection.mockImplementation(async (_, connectionId) => {
+    deleteConnection.mockImplementation(async (provider, connectionId) => {
       if (pause === "delete") await gate;
-      keys.delete(String(connectionId));
+      keys.delete(pair(provider, connectionId));
     });
   });
 
@@ -341,11 +343,11 @@ describe("Gemini connection changes", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(await getConfiguredGeminiAPIKey()).toBeNull();
     expect(CONFIG_STORE.gemini).toEqual({ loggingEnabled: false });
-    expect(keys.get(id)).toBe("old");
+    expect(keys.get(current)).toBe("old");
     if (mode === "late") {
       release();
       expect(await result).toBeUndefined();
-      expect(keys.has(id)).toBe(false);
+      expect(keys.has(current)).toBe(false);
     } else {
       await vi.advanceTimersByTimeAsync(mode === "reject" ? 0 : 5_000);
       expect(await result).toBe(warning);
@@ -382,16 +384,78 @@ describe("Gemini connection changes", () => {
     expect(await getConfiguredGeminiAPIKey()).toBe("new");
   });
 
-  it.each(["reject", "timeout"])("leaves settings and key alone on pointer clear %s", async (mode) => {
+  it("keeps local state when the pointer clear rejects", async () => {
     const settings = CONFIG_STORE.gemini;
-    if (mode === "reject") clearConnectionRecords.mockRejectedValueOnce(new Error(APIKEY));
-    else pause = "clear";
+    clearConnectionRecords.mockRejectedValueOnce(new Error(APIKEY));
     const result = clearGeminiAPISettings().catch((error: Error) => error.message);
-    await vi.advanceTimersByTimeAsync(mode === "reject" ? 0 : 5_000);
+    await vi.advanceTimersByTimeAsync(0);
     expect(deleteConnection).not.toHaveBeenCalled();
     expect(await result).toBe("The Gemini connection could not be removed. Try again.");
     expect(CONFIG_STORE.gemini).toBe(settings);
     expect(await getConfiguredGeminiAPIKey()).toBe("old");
+  });
+
+  it("keeps a replacement behind a pointer clear longer than five seconds", async () => {
+    pause = "clear";
+    const settings = CONFIG_STORE.gemini;
+    let settled = false;
+    const disconnect = clearGeminiAPISettings().catch((error: Error) => error.message)
+      .finally(() => { settled = true; });
+    const replacement = saveGeminiAPISettings({ apiKey: "new" });
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(settled).toBe(false);
+    expect(deleteConnection).not.toHaveBeenCalled();
+    expect(importConnection).not.toHaveBeenCalled();
+    expect(await getConfiguredGeminiAPIKey()).toBe("old");
+    expect(CONFIG_STORE.gemini).toBe(settings);
+    release();
+    expect(await disconnect).toBe(warning);
+    await replacement;
+    expect(pointer).toMatchObject(record);
+    expect(keys.get(current)).toBe("new");
+    expect(await getConfiguredGeminiAPIKey()).toBe("new");
+  });
+
+  it.each([false, true])("deletes only the saved and current pairs (first deletion fails: %s)", async (fails) => {
+    const saved = { providerConfigKey: "former", connectionId: "previous" };
+    pause = "import";
+    pointer = saved;
+    keys.clear();
+    keys.set(pair("former", "previous"), "old");
+    const unrelated = pair("former", id);
+    keys.set(unrelated, "unrelated");
+    if (fails) deleteConnection.mockRejectedValueOnce(new Error("failed"));
+    const pending = saveGeminiAPISettings({ apiKey: "new" }).catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(0);
+    const disconnect = clearGeminiAPISettings().catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(0);
+    release();
+    expect(await pending).toBe(removed);
+    expect(await disconnect).toBe(fails ? warning : undefined);
+    expect(pointer).toBeNull();
+    expect(await getConfiguredGeminiAPIKey()).toBeNull();
+    expect(keys.has(current)).toBe(false);
+    expect(keys.get(pair("former", "previous"))).toBe(fails ? "old" : undefined);
+    expect(keys.get(unrelated)).toBe("unrelated");
+  });
+
+  it.each([false, true])("clears a restored pointer before deletion (second clear fails: %s)", async (fails) => {
+    pause = "pointer";
+    const pending = saveGeminiAPISettings({ apiKey: "new" }).catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(0);
+    const disconnect = clearGeminiAPISettings().catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pointer).toBeNull();
+    if (fails) clearConnectionRecords.mockRejectedValueOnce(new Error("failed"));
+    release();
+    expect(await disconnect).toBe(fails ? "The Gemini connection could not be removed. Try again." : undefined);
+    expect(await pending).toBe(removed);
+    expect(clearConnectionRecords).toHaveBeenCalledTimes(2);
+    expect(deleteConnection).toHaveBeenCalledTimes(fails ? 0 : 1);
+    if (fails) expect(pointer).toMatchObject(record);
+    else expect(pointer).toBeNull();
+    expect(keys.get(current)).toBe(fails ? "new" : undefined);
+    expect(await getConfiguredGeminiAPIKey()).toBe(fails ? "new" : null);
   });
 
   it("deletes the copy also when the settings cannot be cleared", async () => {
@@ -433,7 +497,7 @@ describe("Gemini connection changes", () => {
     expect(await first).toBe(removed);
     await vi.advanceTimersByTimeAsync(0);
     expect(importConnection).toHaveBeenCalledTimes(1);
-    expect(keys.has(id)).toBe(false);
+    expect(keys.has(current)).toBe(false);
   });
 
   it.each(["import", "readback", "pointer"])("disconnect during %s cancels running and waiting saves", async (stage) => {
@@ -452,7 +516,7 @@ describe("Gemini connection changes", () => {
     expect(importConnection).toHaveBeenCalledTimes(1);
     expect(saveConnectionRecord).toHaveBeenCalledTimes(stage === "pointer" ? 1 : 0);
     expect(pointer).toBeNull();
-    expect(keys.has(id)).toBe(false);
+    expect(keys.has(current)).toBe(false);
     expect(await getConfiguredGeminiAPIKey()).toBeNull();
     expect(CONFIG_STORE.gemini).toEqual({ loggingEnabled: false });
   });
@@ -477,6 +541,6 @@ describe("Gemini connection changes", () => {
     );
     expect(await getConfiguredGeminiAPIKey()).toBeNull();
     expect(pointer).toBeNull();
-    expect(keys.has(id)).toBe(false);
+    expect(keys.has(current)).toBe(false);
   });
 });
