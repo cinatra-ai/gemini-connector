@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Fixed: disconnect removes local access at once, a late deletion cannot erase a newer key, and a failed verification rolls back the saved key.
 - Changed: `cinatra/logo.svg` is now the current multi-colour Gemini mark.
 - Changed: a call that names no model uses the newest Neon model in Google's own model list (`gemini-<version>-neon`; no preview or dated variant). Each process reads the list with its first call and then once a day, and stores nothing. When the list cannot be read or holds no such model, the last answer for the same key in this process stays, and without one the declared default, now `gemini-4-neon`. Google offers Neon on its paid tier only.
 - Changed: a call is sent with the thinking level its caller names, else `medium`. A model that does not take that level gets none.
