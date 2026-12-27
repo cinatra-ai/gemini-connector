@@ -33,6 +33,7 @@ import {
   saveGeminiAPISettings,
   clearGeminiAPISettings,
   ConnectionChangeError,
+  changeGeminiConnection,
   getGeminiAPIStatus,
   getGeminiAPISettings,
   saveDefaultGeminiModel,
@@ -130,7 +131,9 @@ export function register(ctx: ExtensionHostContext): void {
       saveConnectionRecord: (connectorKey, record, opts) =>
         nango().saveNangoConnectionRecord(connectorKey, record, opts),
       deleteConnection: (providerConfigKey, connectionId) =>
-        nango().deleteNangoConnection(providerConfigKey, connectionId),
+        (nango() as NangoSystemSurface & {
+          deleteNangoConnectionStrict(providerConfigKey: string, connectionId: string): Promise<unknown>;
+        }).deleteNangoConnectionStrict(providerConfigKey, connectionId),
       clearConnectionRecords: (connectorKey) => nango().clearNangoConnectionRecords(connectorKey),
       // Vendor identity is OPEN at the SDK (#12): the surface's key maps are
       // `Record<string, string>` (no SDK-frozen union), so this connector
@@ -331,24 +334,35 @@ export function register(ctx: ExtensionHostContext): void {
       });
       if (refusal) return refusal;
       const model = typeof fields.defaultModel === "string" ? fields.defaultModel : "";
-      if (model === LATEST_MODEL_OPTION) {
-        saveDefaultGeminiModel(undefined);
-      } else if (model && model !== getGeminiAPISettings().defaultModel) {
-        const refused = (why: string) => ({
-          banner: "error",
-          message: `The default model was not changed: ${why}`,
-        });
-        const key = await savedKey();
+      const refused = (why: string) => ({
+        banner: "error",
+        message: `The default model was not changed: ${why}`,
+      });
+      const latest = model === LATEST_MODEL_OPTION;
+      if (!model || (!latest && model === getGeminiAPISettings().defaultModel)) {
+        return { banner: "saved" };
+      }
+      const key = latest ? null : await savedKey();
+      if (!latest) {
         const listed = key ? await listModels(key).catch((error: ModelListError) => error.message) : [];
         if (typeof listed === "string") return refused(listed);
         if (!listed.some(({ id }) => id === model)) return refused("this API key does not list that model.");
-        // Another person can replace the key while its list is read.
-        if ((await savedKey()) !== key) {
-          return refused("the API key was replaced meanwhile. Choose a model again.");
-        }
-        saveDefaultGeminiModel(model);
       }
-      return { banner: "saved" };
+      try {
+        return await changeGeminiConnection(async () => {
+          // Another person can replace the key while its list is read.
+          if (!latest && (await savedKey()) !== key) {
+            return refused("the API key was replaced meanwhile. Choose a model again.");
+          }
+          saveDefaultGeminiModel(latest ? undefined : model);
+          return { banner: "saved" };
+        });
+      } catch (error) {
+        if (error instanceof ConnectionChangeError) {
+          return refused("another change to the connection is still running. Try again.");
+        }
+        throw error;
+      }
     },
   });
 

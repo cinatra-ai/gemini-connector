@@ -2,6 +2,7 @@ import type { HostRequiredPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { GEMINI_LOG_CAPTURE_CHANNEL } from "./log-capture-channel";
 import { redactAuthorizationDeep } from "./log-redaction";
 import { resolveLoggingEnabled } from "./logging-policy";
+import { disconnect, inOrder, saveKey } from "./connection-changes";
 import { getGeminiDeps } from "./deps";
 
 /**
@@ -161,7 +162,13 @@ export async function getConfiguredGeminiAPIKey(opts?: { forceRefresh?: boolean 
     return null;
   }
 
-  // Only a saved pointer authorizes a credential read.
+  // Require a saved local Nango pointer record before reading the credential.
+  // Without this gate, a save sequence that imported the credential but failed
+  // readback verification, and therefore correctly skipped
+  // `saveConnectionRecord`, would still leak an unverified credential to
+  // the LLM provider via the deterministic providerConfigKey/connectionId
+  // fallback. The local pointer is the "verified + committed" signal; the LLM
+  // must respect it.
   const savedConnection = nango.getPrimarySavedConnection("gemini");
   if (!savedConnection) {
     return null;
@@ -215,87 +222,66 @@ export function getGeminiAPIStatus() {
   };
 }
 
-/** An outcome told in our own words: the page can show its text. */
-export class ConnectionChangeError extends Error {}
+export { ConnectionChangeError } from "./connection-changes";
 
-const changeKey = Symbol.for("@cinatra-ai/gemini-connector:connection-changes");
-type Changes = {
-  end: Promise<void>;
-  disconnects: number;
-  lastRemoved: number;
-};
-const changes = ((globalThis as typeof globalThis & { [changeKey]?: Changes })[changeKey] ??= {
-  end: Promise.resolve(),
-  disconnects: 0,
-  lastRemoved: 0,
-});
-
-async function within(work: Promise<unknown>, ms: number, message: string) {
-  let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new ConnectionChangeError(message)), ms);
-  });
-  try {
-    await Promise.race([work, timeout]);
-  } finally {
-    clearTimeout(timer!);
-  }
+export function changeGeminiConnection<T>(run: () => T | Promise<T>) {
+  return inOrder("@cinatra-ai/gemini-connector:connection-changes", "Gemini", run);
 }
 
-function queueChange<T>(run: (previous: Promise<void>) => Promise<T>) {
-  const previous = changes.end;
-  const result = run(previous);
-  // A waiter can time out while its predecessor still owns the connection.
-  changes.end = Promise.allSettled([previous, result]).then(() => {});
-  return result;
+function connection() {
+  const nango = geminiNango();
+  const own = {
+    providerConfigKey: nango.providerConfigKeys.gemini,
+    connectionId: nango.connectionIds.gemini,
+  };
+  return {
+    own,
+    readPointer: () => nango.getPrimarySavedConnection("gemini"),
+    setup: () => nango.ensureIntegration({
+      provider: "google-gemini",
+      providerConfigKey: own.providerConfigKey,
+      displayName: "Cinatra Gemini",
+    }),
+    // Omit connectorKey so the service cannot write the pointer before verification.
+    importKey: (apiKey: string) => nango.importConnection({
+      ...own, credentials: { type: "API_KEY", apiKey },
+    }),
+    readKey: async () => extractApiKey(await nango.getCredentials(
+      own.providerConfigKey, own.connectionId, { forceRefresh: true },
+    )),
+    writePointer: () => nango.saveConnectionRecord("gemini", { ...own, metadata: {} }, { multiple: false }),
+    clearPointers: () => nango.clearConnectionRecords("gemini"),
+    deleteCopy: (copy: typeof own) => nango.deleteConnection(copy.providerConfigKey, copy.connectionId),
+    // Leave an unset preference to the runtime mode.
+    clearSettings: () => writeSettings({ loggingEnabled: readSettings().loggingEnabled }),
+  };
 }
 
-function checkDisconnects(start: number) {
-  if (changes.lastRemoved > start) {
-    throw new ConnectionChangeError("The Gemini connection was removed meanwhile. Nothing was saved.");
-  }
+function settingsAfterSave() {
+  const current = getGeminiAPISettings();
+  const settings: GeminiAPISettings = {
+    apiKey: undefined,
+    lastSavedAt: new Date().toISOString(),
+    // Leave an unset preference to the runtime mode.
+    loggingEnabled: current.loggingEnabled,
+    defaultModel: current.defaultModel,
+  };
+  writeSettings(settings);
+  return settings;
 }
 
-function queueSave<T>(apiKey: string, commit: () => T) {
-  const start = changes.disconnects;
-  return queueChange(async (previous) => {
-    await within(
-      previous,
-      30_000,
-      "Another change to the Gemini connection is still running. Nothing was changed. Try again.",
-    );
-    checkDisconnects(start);
-    return importKey(apiKey, start, commit);
-  });
-}
-
-export async function saveGeminiAPISettings(input: {
-  apiKey?: string;
-}) {
-  const trimmedInput = input.apiKey?.trim() ?? "";
-
-  if (!trimmedInput) {
-    const savedConnection = geminiNango().getPrimarySavedConnection("gemini");
-    if (savedConnection) {
-      return getGeminiAPISettings();
+export function saveGeminiAPISettings(input: { apiKey?: string }) {
+  return changeGeminiConnection(async () => {
+    const key = input.apiKey?.trim() ?? "";
+    // The form promises "Leave blank to keep the currently saved key."
+    if (!key) {
+      if (geminiNango().getPrimarySavedConnection("gemini")) return getGeminiAPISettings();
+      throw new Error("Enter a Gemini API key to continue.");
     }
-    throw new Error("Enter a Gemini API key to continue.");
-  }
-
-  if (!geminiNango().isConfigured()) {
-    throw new Error("Configure the connection service first so Gemini API requests can authenticate.");
-  }
-
-  return queueSave(trimmedInput, () => {
-    const current = getGeminiAPISettings();
-    const nextSettings: GeminiAPISettings = {
-      apiKey: undefined,
-      lastSavedAt: new Date().toISOString(),
-      loggingEnabled: current.loggingEnabled,
-      defaultModel: current.defaultModel,
-    };
-    writeSettings(nextSettings);
-    return nextSettings;
+    if (!geminiNango().isConfigured()) {
+      throw new Error("Configure the connection service first so Gemini API requests can authenticate.");
+    }
+    return saveKey("Gemini", key, { ...connection(), writeSettings: settingsAfterSave });
   });
 }
 
@@ -311,115 +297,15 @@ export function saveDefaultGeminiModel(defaultModel: string | undefined) {
   writeSettings({ ...readSettings(), defaultModel });
 }
 
-export async function clearGeminiAPISettings() {
-  const nango = geminiNango();
-  const saved = nango.getPrimarySavedConnection("gemini");
-  const deadline = Date.now() + 5_000;
-  const removalError = "The Gemini connection could not be removed. Try again.";
-  const warning = "Gemini is disconnected here. The copy of the key at the connection service may still exist.";
-
-  const attempt = ++changes.disconnects;
-  let localFailed = false;
-  async function disconnectLocally() {
-    try {
-      await nango.clearConnectionRecords("gemini");
-    } catch {
-      throw new ConnectionChangeError(removalError);
-    }
-    changes.lastRemoved = Math.max(changes.lastRemoved, attempt);
-    try {
-      writeSettings({ loggingEnabled: readSettings().loggingEnabled });
-    } catch {
-      // The copy is still deleted: a second try no longer knows its id.
-      localFailed = true;
-    }
-  }
-
-  const local = disconnectLocally();
-  const deletion = queueChange(async (previous) => {
-    await local;
-    await previous;
-    // An earlier save may have finished writing its pointer after the local clear.
-    try {
-      if (nango.getPrimarySavedConnection("gemini")) await nango.clearConnectionRecords("gemini");
-    } catch {
-      localFailed = true;
-      return;
-    }
-
-    const provider = nango.providerConfigKeys.gemini;
-    const id = nango.connectionIds.gemini;
-    try {
-      if (saved && (saved.providerConfigKey !== provider || saved.connectionId !== id)) {
-        await nango.deleteConnection(saved.providerConfigKey, saved.connectionId);
-      }
-    } finally {
-      await nango.deleteConnection(provider, id);
-    }
-  });
-  await local;
-  if (Date.now() >= deadline) throw new ConnectionChangeError(warning);
-  try {
-    await within(deletion, deadline - Date.now(), warning);
-  } catch {
-    throw new ConnectionChangeError(warning);
-  }
-  if (localFailed) throw new ConnectionChangeError(removalError);
+export function clearGeminiAPISettings() {
+  return changeGeminiConnection(() => disconnect("Gemini", connection()));
 }
 
-export async function syncGeminiAPISettingsToNango(input: {
-  apiKey: string;
-}) {
-  if (!geminiNango().isConfigured()) return;
-  await queueSave(input.apiKey.trim(), () => {});
-}
-
-async function importKey<T>(trimmedInput: string, start: number, commit: () => T) {
-  const nango = geminiNango();
-  const providerConfigKey = nango.providerConfigKeys.gemini;
-  const connectionId = nango.connectionIds.gemini;
-
-  await nango.ensureIntegration({
-    provider: "google-gemini",
-    providerConfigKey,
-    displayName: "Cinatra Gemini",
+export function syncGeminiAPISettingsToNango(input: { apiKey: string }) {
+  return changeGeminiConnection(async () => {
+    if (!geminiNango().isConfigured()) return;
+    await saveKey("Gemini", input.apiKey.trim(), { ...connection(), writeSettings: () => {} });
   });
-
-  await nango.importConnection({
-    providerConfigKey,
-    connectionId,
-    credentials: { type: "API_KEY", apiKey: trimmedInput },
-  });
-
-  let verified = false;
-  try {
-    const readback = await nango.getCredentials(providerConfigKey, connectionId, { forceRefresh: true });
-    verified = extractApiKey(readback) === trimmedInput;
-  } catch {
-    // Service errors can quote the key.
-  }
-  if (!verified) {
-    await Promise.allSettled([
-      Promise.resolve().then(() => nango.deleteConnection(providerConfigKey, connectionId)),
-      Promise.resolve().then(() => nango.clearConnectionRecords("gemini")),
-    ]);
-    throw new Error(
-      "Nango credential verification failed: the readback value did not match the saved credential.",
-    );
-  }
-
-  checkDisconnects(start);
-  await nango.saveConnectionRecord(
-    "gemini",
-    {
-      connectionId,
-      providerConfigKey,
-      metadata: {},
-    },
-    { multiple: false },
-  );
-  checkDisconnects(start);
-  return commit();
 }
 
 // Host DI surface (boot wiring lives in src/lib/register-transport-connectors.ts).

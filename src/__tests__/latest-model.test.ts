@@ -534,9 +534,9 @@ describe("a chosen model", () => {
     keyLookup = () => Promise.reject(new Error("no made-up-key"));
     await expect(uiAction("listModels")).rejects.toThrow(/^The saved Gemini key could not be read\.$/);
     await expect(uiAction("saveConnection", { defaultModel: "gemini-3.8-flash" })).rejects.toThrow(/^The saved Gemini key/);
-    const error = await uiAction("saveConnection", { apiKey: " made-up-key " }).catch((e) => e);
-    expect(error).toBeInstanceOf(Error);
-    expect(inspect(error)).not.toContain("made-up-key");
+    const answer = await uiAction("saveConnection", { apiKey: " made-up-key " });
+    expect(answer).toMatchObject({ banner: "error" });
+    expect(inspect(answer)).not.toContain("made-up-key");
   });
 
   it("is offered for and checked with the key another person has just saved, not a cached one", async () => {
