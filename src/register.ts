@@ -32,6 +32,8 @@ import {
   writeGeminiLogFile,
   saveGeminiAPISettings,
   clearGeminiAPISettings,
+  ConnectionChangeError,
+  changeGeminiConnection,
   getGeminiAPIStatus,
   getGeminiAPISettings,
   saveDefaultGeminiModel,
@@ -60,6 +62,12 @@ type HostActionGuard = {
 type HostRuntimeModeShape = { isDevelopment(): boolean };
 
 const PACKAGE_NAME = "@cinatra-ai/gemini-connector";
+
+/** An outcome in our own words becomes the error notice; another error stays one. */
+const told = (error: unknown) => {
+  if (!(error instanceof ConnectionChangeError)) throw error;
+  return { banner: "error", message: error.message };
+};
 
 function hostService<T>(ctx: ExtensionHostContext, capability: string): T {
   const provider = ctx.capabilities.resolveProviders(capability)[0];
@@ -123,7 +131,9 @@ export function register(ctx: ExtensionHostContext): void {
       saveConnectionRecord: (connectorKey, record, opts) =>
         nango().saveNangoConnectionRecord(connectorKey, record, opts),
       deleteConnection: (providerConfigKey, connectionId) =>
-        nango().deleteNangoConnection(providerConfigKey, connectionId),
+        (nango() as NangoSystemSurface & {
+          deleteNangoConnectionStrict(providerConfigKey: string, connectionId: string): Promise<unknown>;
+        }).deleteNangoConnectionStrict(providerConfigKey, connectionId),
       clearConnectionRecords: (connectorKey) => nango().clearNangoConnectionRecords(connectorKey),
       // Vendor identity is OPEN at the SDK (#12): the surface's key maps are
       // `Record<string, string>` (no SDK-frozen union), so this connector
@@ -317,29 +327,42 @@ export function register(ctx: ExtensionHostContext): void {
       const fields =
         input && typeof input === "object" ? (input as Record<string, unknown>) : {};
       const apiKey = typeof fields.apiKey === "string" ? fields.apiKey : "";
-      await saveGeminiAPISettings({ apiKey }).catch((error) => {
+      const refusal = await saveGeminiAPISettings({ apiKey }).then(() => null, (error) => {
+        if (error instanceof ConnectionChangeError) return told(error);
         // The text of the service that keeps the key can quote it.
         throw withoutKey(error, apiKey);
       });
+      if (refusal) return refusal;
       const model = typeof fields.defaultModel === "string" ? fields.defaultModel : "";
-      if (model === LATEST_MODEL_OPTION) {
-        saveDefaultGeminiModel(undefined);
-      } else if (model && model !== getGeminiAPISettings().defaultModel) {
-        const refused = (why: string) => ({
-          banner: "error",
-          message: `The default model was not changed: ${why}`,
-        });
-        const key = await savedKey();
+      const refused = (why: string) => ({
+        banner: "error",
+        message: `The default model was not changed: ${why}`,
+      });
+      const latest = model === LATEST_MODEL_OPTION;
+      if (!model || (!latest && model === getGeminiAPISettings().defaultModel)) {
+        return { banner: "saved" };
+      }
+      const key = latest ? null : await savedKey();
+      if (!latest) {
         const listed = key ? await listModels(key).catch((error: ModelListError) => error.message) : [];
         if (typeof listed === "string") return refused(listed);
         if (!listed.some(({ id }) => id === model)) return refused("this API key does not list that model.");
-        // Another person can replace the key while its list is read.
-        if ((await savedKey()) !== key) {
-          return refused("the API key was replaced meanwhile. Choose a model again.");
-        }
-        saveDefaultGeminiModel(model);
       }
-      return { banner: "saved" };
+      try {
+        return await changeGeminiConnection(async () => {
+          // Another person can replace the key while its list is read.
+          if (!latest && (await savedKey()) !== key) {
+            return refused("the API key was replaced meanwhile. Choose a model again.");
+          }
+          saveDefaultGeminiModel(latest ? undefined : model);
+          return { banner: "saved" };
+        });
+      } catch (error) {
+        if (error instanceof ConnectionChangeError) {
+          return refused("another change to the connection is still running. Try again.");
+        }
+        throw error;
+      }
     },
   });
 
@@ -347,10 +370,9 @@ export function register(ctx: ExtensionHostContext): void {
   // credential + cinatra-side pointer rows).
   ctx.ui.registerAction({
     id: "clearConnection",
-    handler: async (): Promise<{ banner: string }> => {
+    handler: async (): Promise<{ banner: string; message?: string }> => {
       await requireManage();
-      await clearGeminiAPISettings();
-      return { banner: "cleared" };
+      return clearGeminiAPISettings().then(() => ({ banner: "cleared" }), told);
     },
   });
 }
