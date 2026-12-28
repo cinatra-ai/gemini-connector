@@ -1,5 +1,5 @@
 import { GoogleGenAI, FileState, ThinkingLevel } from "@google/genai";
-import type { FunctionCall, FunctionDeclaration, GenerateContentResponse, Content, Part, ThinkingConfig } from "@google/genai";
+import type { FunctionCall, FunctionDeclaration, GenerateContentResponse, Content, Part, ThinkingConfig, UrlMetadata } from "@google/genai";
 // LLM provider adapter relocation (llm-providers S4 — cinatra#1715): the Gemini
 // request-translation adapter now lives IN the gemini-connector. Its request-
 // header builder and telemetry log writer are the connector's OWN
@@ -33,7 +33,7 @@ import {
   geminiUserParts,
   resolvedAttachmentsPerMessage,
 } from "./adapter-floor";
-import { BatchNotSupportedError } from "./adapter-floor";
+import { BatchNotSupportedError, WebFetchUnavailableError } from "./adapter-floor";
 // Exec-plane S2 (cinatra#1707): the contractual sandbox tool name — Gemini
 // translation is a named function declaration; dispatch keys on this name.
 import { SANDBOX_EXECUTE_TOOL_NAME } from "./adapter-floor";
@@ -42,6 +42,7 @@ import {
   DEFAULT_GEMINI_EFFORT,
   needsPaidTier,
   outputLimitFor,
+  readsWebPages,
   takesThinkingLevel,
   type GeminiEffort,
 } from "../model-rules";
@@ -218,6 +219,34 @@ async function executeSandboxFunctionCall(
 // Tool translation
 // ---------------------------------------------------------------------------
 
+/** `web_fetch`: open the page at a given address (cinatra-ai/cinatra#7903). Read by its
+ *  kind, so the connector also compiles against a host whose SDK does not know it yet. */
+function isWebFetchTool(tool: LlmTool): boolean {
+  return "type" in tool && (tool.type as string) === "web_fetch";
+}
+
+/**
+ * Whether the call opens a web page, or the refusal of one that cannot
+ * (cinatra-ai/cinatra#7903). Gemini opens the page at an address of the prompt with its
+ * tool `url_context`, from Google's side and for public addresses only. Google combines
+ * built-in tools with functions as a preview, from Gemini 3 on; this connector does not
+ * use the preview, so a call with any other tool is refused. The caller's own list is
+ * read, because `translateTools` leaves out the kinds Gemini does not get.
+ *
+ * https://aistudio.google.com/docs/url-context and
+ * https://aistudio.google.com/docs/tool-combination, read on 2026-12-27.
+ */
+function opensWebPage(tools: LlmTool[] | undefined, model: string): boolean {
+  if (!tools?.some(isWebFetchTool)) return false;
+  if (!readsWebPages(model)) {
+    throw new WebFetchUnavailableError("gemini", `The model "${model}" cannot open a web page. Choose a Gemini 3 model or a newer one.`);
+  }
+  if (!tools.every(isWebFetchTool)) {
+    throw new WebFetchUnavailableError("gemini", "Gemini cannot open a web page in a step that also uses other tools.");
+  }
+  return true;
+}
+
 /**
  * Translate unified tools to Gemini function declarations.
  * Gemini has no native shell/MCP support, so:
@@ -296,11 +325,13 @@ function translateTools(tools: LlmTool[]): FunctionDeclaration[] {
  * declares nothing, which is neither the conversation-only shape the routing
  * policy promises nor a legitimate tool request. A tool-less request must
  * carry no top-level `tools` key at all, so the block is emitted only when it
- * carries at least one declaration.
+ * carries at least one declaration, or the tool that opens a web page.
  */
 function geminiToolsConfig(
   toolDefs: FunctionDeclaration[] | undefined,
-): { tools: [{ functionDeclarations: FunctionDeclaration[] }] } | Record<string, never> {
+  openPage: boolean,
+): { tools: [{ functionDeclarations: FunctionDeclaration[] }] | [{ urlContext: Record<string, never> }] } | Record<string, never> {
+  if (openPage) return { tools: [{ urlContext: {} }] };
   return toolDefs && toolDefs.length > 0
     ? { tools: [{ functionDeclarations: toolDefs }] }
     : {};
@@ -490,6 +521,12 @@ export function createGeminiProviderAdapter(
     // below SDK ABI 2.11.0 does not read it and applies its own, equal rules.
     attachmentInput: GEMINI_ATTACHMENT_INPUT,
 
+    // This adapter hands the tool `web_fetch` (open a page at a given address) to
+    // its provider (cinatra-ai/cinatra#7903). The host refuses a call that offers
+    // the tool to an adapter without this. Spread, so the connector also compiles
+    // against a host whose SDK does not know the member yet.
+    ...({ webFetch: true } as const),
+
     // -----------------------------------------------------------------------
     // generate — non-streaming, with optional multi-step tool loop
     // -----------------------------------------------------------------------
@@ -499,6 +536,7 @@ export function createGeminiProviderAdapter(
       const logLabel = input.logLabel ?? "gemini-generate";
 
       const toolDefs = input.tools ? translateTools(input.tools) : undefined;
+      const openPage = opensWebPage(input.tools, resolvedModel);
       // Prepend prior conversation messages before the current prompt for resume support.
       // Map LlmMessage roles to Gemini roles (assistant -> model)
       const contents: Content[] = [];
@@ -529,7 +567,7 @@ export function createGeminiProviderAdapter(
             responseJsonSchema: input.outputSchema,
             ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
           },
-          ...geminiToolsConfig(toolDefs),
+          ...geminiToolsConfig(toolDefs, openPage),
         };
 
         await writeGeminiLogFile({ label: `${logLabel}-step-${step + 1}`, kind: "request", body: requestPreview });
@@ -543,7 +581,7 @@ export function createGeminiProviderAdapter(
             responseMimeType: input.outputSchema ? "application/json" : undefined,
             responseJsonSchema: input.outputSchema,
             abortSignal: input.signal,
-            ...geminiToolsConfig(toolDefs),
+            ...geminiToolsConfig(toolDefs, openPage),
             ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
           },
         }).catch(refuse(resolvedModel));
@@ -554,6 +592,8 @@ export function createGeminiProviderAdapter(
           body: {
             text: response.text ?? null,
             functionCalls: response.functionCalls ?? null,
+            // Which address Gemini opened, and whether it could be read.
+            ...(openPage ? { urlContextMetadata: response.candidates?.[0]?.urlContextMetadata ?? null } : {}),
           },
         });
 
@@ -662,6 +702,7 @@ export function createGeminiProviderAdapter(
       const logLabel = input.logLabel ?? "gemini-stream";
 
       const toolDefs = input.tools ? translateTools(input.tools) : undefined;
+      const openPage = opensWebPage(input.tools, resolvedModel);
       // Per-message resolved parts come from the single source of truth
       // (own resolvedAttachments; request-level
       // fallback only on the last user turn that carried none).
@@ -684,7 +725,7 @@ export function createGeminiProviderAdapter(
         await writeGeminiLogFile({
           label: `${logLabel}-step-${step + 1}`,
           kind: "request",
-          body: { model: resolvedModel, contents, ...geminiToolsConfig(toolDefs) },
+          body: { model: resolvedModel, contents, ...geminiToolsConfig(toolDefs, openPage) },
         });
 
         const response = await client.models.generateContentStream({
@@ -694,7 +735,7 @@ export function createGeminiProviderAdapter(
             systemInstruction: input.system,
             maxOutputTokens: outputLimitFor(resolvedModel, input.maxTokens),
             abortSignal: input.signal,
-            ...geminiToolsConfig(toolDefs),
+            ...geminiToolsConfig(toolDefs, openPage),
             ...geminiThinkingConfig(resolvedModel, input.reasoningEffort),
           },
         }).catch(refuse(resolvedModel));
@@ -707,6 +748,9 @@ export function createGeminiProviderAdapter(
         // text-only chunk included — survives the round trip.
         const streamedParts: Part[] = [];
         let lastUsageMetadata: unknown = null;
+        // The addresses Gemini read and how each read ended, over all chunks; a later
+        // chunk that names an address again carries its newer state.
+        const readPages = new Map<string | undefined, UrlMetadata>();
 
         try {
           for await (const chunk of response) {
@@ -737,6 +781,10 @@ export function createGeminiProviderAdapter(
             if (chunk.usageMetadata) {
               lastUsageMetadata = chunk.usageMetadata;
             }
+
+            for (const page of chunk.candidates?.[0]?.urlContextMetadata?.urlMetadata ?? []) {
+              readPages.set(page.retrievedUrl, page);
+            }
           }
         } catch (error) {
           const readable = readableError(error, resolvedModel, defaultModel);
@@ -747,7 +795,11 @@ export function createGeminiProviderAdapter(
         await writeGeminiLogFile({
           label: `${logLabel}-step-${step + 1}`,
           kind: "response",
-          body: { text: fullText || null, functionCalls: functionCalls.length > 0 ? functionCalls : null },
+          body: {
+            text: fullText || null,
+            functionCalls: functionCalls.length > 0 ? functionCalls : null,
+            ...(openPage ? { urlContextMetadata: readPages.size > 0 ? { urlMetadata: [...readPages.values()] } : null } : {}),
+          },
         });
 
         input.onStepEnd(step + 1);
