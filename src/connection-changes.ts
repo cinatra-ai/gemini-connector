@@ -128,8 +128,11 @@ export async function saveKey<T>(
     } catch {
       return fail(reason, unknown);
     }
-    // The service showed the key of this save, so this removes nothing else.
-    if (!matches(now, ops.own)) return failed(reason, !(await confirmed(() => ops.deleteCopy(ops.own))));
+    if (!matches(now, ops.own)) {
+      // After a refused import the same key can be one that was there before, so it stays.
+      const deleted = rejection === undefined && await confirmed(() => ops.deleteCopy(ops.own));
+      return failed(reason, !deleted);
+    }
   }
 
   try {

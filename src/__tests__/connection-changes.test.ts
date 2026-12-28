@@ -193,6 +193,8 @@ const saves: Row[] = [
   pointerFailed,
   ["pointer delete", [null, fresh, initial, null, store + leftover], success,
     [other, both, initial, "old", store + unused]],
+  ["lostImport pointer", [null, fresh, initial, null, store + leftover], success,
+    [other, both, initial, "old", store + unused]],
   ["wipedPointer", [null, none, initial, null, store + nothing], [null, none, initial, null, store + removed],
     [null, legacy, initial, null, store + removed]],
   ["lostPointer", success, success, replaced],
@@ -290,6 +292,14 @@ describe("a stored key without a pointer", () => {
     await check(save(), host.state, [before, keys, initial, before ? "old" : null, error]);
     // Only a key that the service showed as the one of this save is removed.
     expect(host.calls.includes("delete")).toBe(faults === "pointer");
+  });
+
+  it.each([null, other])("keeps the same key when the import is refused and the pointer fails", async (before) => {
+    const host = service(before, "import pointer", fresh);
+    await check(save(), host.state, before
+      ? [other, both, initial, "old", store + unused]
+      : [null, fresh, initial, null, store + leftover]);
+    expect(host.calls).not.toContain("delete");
   });
 
   it("keeps the key when an import without effect ends the connection", async () => {
