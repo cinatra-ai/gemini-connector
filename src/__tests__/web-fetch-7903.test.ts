@@ -93,10 +93,17 @@ describe("the tool web_fetch", () => {
 
   it("stream: logs every address of every chunk with its last state", async () => {
     const page = (retrievedUrl: string, state: string) => ({ retrievedUrl, urlRetrievalStatus: `URL_RETRIEVAL_STATUS_${state}` });
-    const [a, b] = ["https://example.test/a", "https://example.test/b"];
-    chunks = [{ urlMetadata: [page(a, "UNSPECIFIED")] }, undefined, { urlMetadata: [page(a, "SUCCESS"), page(b, "ERROR")] }, undefined];
+    const [first, a, b] = ["https://example.test/first", "https://example.test/a", "https://example.test/b"];
+    chunks = [
+      { urlMetadata: [page(first, "SUCCESS"), page(a, "UNSPECIFIED")] },
+      undefined,
+      { urlMetadata: [page(a, "SUCCESS"), page(b, "ERROR")] },
+      undefined,
+    ];
     await stream([WEB_FETCH]);
-    expect(loggedAnswer()).toMatchObject({ urlContextMetadata: { urlMetadata: [page(a, "SUCCESS"), page(b, "ERROR")] } });
+    expect(loggedAnswer()).toMatchObject({
+      urlContextMetadata: { urlMetadata: [page(first, "SUCCESS"), page(a, "SUCCESS"), page(b, "ERROR")] },
+    });
   });
 
   it("stream: logs no address when Gemini names none, and says nothing about pages without the tool", async () => {
