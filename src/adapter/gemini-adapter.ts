@@ -1,5 +1,5 @@
 import { GoogleGenAI, FileState, ThinkingLevel } from "@google/genai";
-import type { FunctionCall, FunctionDeclaration, GenerateContentResponse, Content, Part, ThinkingConfig } from "@google/genai";
+import type { FunctionCall, FunctionDeclaration, GenerateContentResponse, Content, Part, ThinkingConfig, UrlMetadata } from "@google/genai";
 // LLM provider adapter relocation (llm-providers S4 — cinatra#1715): the Gemini
 // request-translation adapter now lives IN the gemini-connector. Its request-
 // header builder and telemetry log writer are the connector's OWN
@@ -230,17 +230,18 @@ function isWebFetchTool(tool: LlmTool): boolean {
  * (cinatra-ai/cinatra#7903). Gemini opens the page at an address of the prompt with its
  * tool `url_context`, from Google's side and for public addresses only. Google combines
  * built-in tools with functions as a preview, from Gemini 3 on; this connector does not
- * use the preview, so a call with functions is refused.
+ * use the preview, so a call with any other tool is refused. The caller's own list is
+ * read, because `translateTools` leaves out the kinds Gemini does not get.
  *
  * https://aistudio.google.com/docs/url-context and
  * https://aistudio.google.com/docs/tool-combination, read on 2026-12-27.
  */
-function opensWebPage(tools: LlmTool[] | undefined, model: string, toolDefs: FunctionDeclaration[] | undefined): boolean {
+function opensWebPage(tools: LlmTool[] | undefined, model: string): boolean {
   if (!tools?.some(isWebFetchTool)) return false;
   if (!readsWebPages(model)) {
     throw new WebFetchUnavailableError("gemini", `The model "${model}" cannot open a web page. Choose a Gemini 3 model or a newer one.`);
   }
-  if (toolDefs && toolDefs.length > 0) {
+  if (!tools.every(isWebFetchTool)) {
     throw new WebFetchUnavailableError("gemini", "Gemini cannot open a web page in a step that also uses other tools.");
   }
   return true;
@@ -535,7 +536,7 @@ export function createGeminiProviderAdapter(
       const logLabel = input.logLabel ?? "gemini-generate";
 
       const toolDefs = input.tools ? translateTools(input.tools) : undefined;
-      const openPage = opensWebPage(input.tools, resolvedModel, toolDefs);
+      const openPage = opensWebPage(input.tools, resolvedModel);
       // Prepend prior conversation messages before the current prompt for resume support.
       // Map LlmMessage roles to Gemini roles (assistant -> model)
       const contents: Content[] = [];
@@ -701,7 +702,7 @@ export function createGeminiProviderAdapter(
       const logLabel = input.logLabel ?? "gemini-stream";
 
       const toolDefs = input.tools ? translateTools(input.tools) : undefined;
-      const openPage = opensWebPage(input.tools, resolvedModel, toolDefs);
+      const openPage = opensWebPage(input.tools, resolvedModel);
       // Per-message resolved parts come from the single source of truth
       // (own resolvedAttachments; request-level
       // fallback only on the last user turn that carried none).
@@ -747,6 +748,9 @@ export function createGeminiProviderAdapter(
         // text-only chunk included — survives the round trip.
         const streamedParts: Part[] = [];
         let lastUsageMetadata: unknown = null;
+        // The addresses Gemini read and how each read ended, over all chunks; a later
+        // chunk that names an address again carries its newer state.
+        const readPages = new Map<string | undefined, UrlMetadata>();
 
         try {
           for await (const chunk of response) {
@@ -777,6 +781,10 @@ export function createGeminiProviderAdapter(
             if (chunk.usageMetadata) {
               lastUsageMetadata = chunk.usageMetadata;
             }
+
+            for (const page of chunk.candidates?.[0]?.urlContextMetadata?.urlMetadata ?? []) {
+              readPages.set(page.retrievedUrl, page);
+            }
           }
         } catch (error) {
           const readable = readableError(error, resolvedModel, defaultModel);
@@ -787,7 +795,11 @@ export function createGeminiProviderAdapter(
         await writeGeminiLogFile({
           label: `${logLabel}-step-${step + 1}`,
           kind: "response",
-          body: { text: fullText || null, functionCalls: functionCalls.length > 0 ? functionCalls : null },
+          body: {
+            text: fullText || null,
+            functionCalls: functionCalls.length > 0 ? functionCalls : null,
+            ...(openPage ? { urlContextMetadata: readPages.size > 0 ? { urlMetadata: [...readPages.values()] } : null } : {}),
+          },
         });
 
         input.onStepEnd(step + 1);

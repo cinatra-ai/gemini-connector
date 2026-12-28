@@ -20,16 +20,19 @@ const LOOKUP: LlmTool = { name: "lookup", description: "d", parameters: { type: 
 const READ = { urlMetadata: [{ retrievedUrl: "https://example.test/article", urlRetrievalStatus: "URL_RETRIEVAL_STATUS_SUCCESS" }] };
 
 let bodies: Array<Record<string, unknown>> = [];
+// The metadata of each chunk of a streamed answer.
+let chunks: unknown[] = [READ];
 const realFetch = globalThis.fetch;
 beforeEach(() => {
   bodies = [];
+  chunks = [READ];
   vi.mocked(writeGeminiLogFile).mockClear();
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-    const answer = { candidates: [{ content: { parts: [{ text: "done" }], role: "model" }, urlContextMetadata: READ }] };
+    const answer = (read: unknown) => ({ candidates: [{ content: { parts: [{ text: "done" }], role: "model" }, urlContextMetadata: read }] });
     return String(input instanceof Request ? input.url : input).includes("streamGenerateContent")
-      ? new Response(`data: ${JSON.stringify(answer)}\r\n\r\n`, { headers: { "content-type": "text/event-stream" } })
-      : new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } });
+      ? new Response(chunks.map((read) => `data: ${JSON.stringify(answer(read))}\r\n\r\n`).join(""), { headers: { "content-type": "text/event-stream" } })
+      : new Response(JSON.stringify(answer(READ)), { headers: { "content-type": "application/json" } });
   }) as unknown as typeof globalThis.fetch;
 });
 afterEach(() => {
@@ -56,11 +59,14 @@ describe("the tool web_fetch", () => {
       expect(bodies[0]!.tools).toEqual([{ urlContext: {} }]);
     });
 
-    it(`${road}: is refused beside a function, and for a model before Gemini 3, before any request`, async () => {
-      await expect(call([WEB_FETCH, LOOKUP])).rejects.toMatchObject({
-        code: "web_fetch_unavailable",
-        message: "Gemini cannot open a web page in a step that also uses other tools.",
-      });
+    it(`${road}: is refused beside any other tool, and for a model before Gemini 3, before any request`, async () => {
+      const mcp = { type: "mcp", serverLabel: "m", serverUrl: "https://mcp.example.test" } as unknown as LlmTool;
+      for (const other of [LOOKUP, { type: "web_search" } as LlmTool, mcp]) {
+        await expect(call([WEB_FETCH, other])).rejects.toMatchObject({
+          code: "web_fetch_unavailable",
+          message: "Gemini cannot open a web page in a step that also uses other tools.",
+        });
+      }
       await expect(call([WEB_FETCH], "gemini-2.5-flash")).rejects.toMatchObject({
         code: "web_fetch_unavailable",
         message: 'The model "gemini-2.5-flash" cannot open a web page. Choose a Gemini 3 model or a newer one.',
@@ -77,9 +83,28 @@ describe("the tool web_fetch", () => {
     });
   }
 
-  it("logs which address was opened", async () => {
+  const loggedAnswer = () =>
+    vi.mocked(writeGeminiLogFile).mock.calls.map(([entry]) => entry).find((e) => e.kind === "response")!.body;
+
+  it("generate: logs which address was opened", async () => {
     await generate([WEB_FETCH]);
-    expect(vi.mocked(writeGeminiLogFile).mock.calls.map(([entry]) => entry).find((e) => e.kind === "response")!.body)
-      .toMatchObject({ urlContextMetadata: READ });
+    expect(loggedAnswer()).toMatchObject({ urlContextMetadata: READ });
+  });
+
+  it("stream: logs every address of every chunk with its last state", async () => {
+    const page = (retrievedUrl: string, state: string) => ({ retrievedUrl, urlRetrievalStatus: `URL_RETRIEVAL_STATUS_${state}` });
+    const [a, b] = ["https://example.test/a", "https://example.test/b"];
+    chunks = [{ urlMetadata: [page(a, "UNSPECIFIED")] }, undefined, { urlMetadata: [page(a, "SUCCESS"), page(b, "ERROR")] }, undefined];
+    await stream([WEB_FETCH]);
+    expect(loggedAnswer()).toMatchObject({ urlContextMetadata: { urlMetadata: [page(a, "SUCCESS"), page(b, "ERROR")] } });
+  });
+
+  it("stream: logs no address when Gemini names none, and says nothing about pages without the tool", async () => {
+    chunks = [undefined];
+    await stream([WEB_FETCH]);
+    expect(loggedAnswer()).toMatchObject({ urlContextMetadata: null });
+    vi.mocked(writeGeminiLogFile).mockClear();
+    await stream([LOOKUP]);
+    expect(loggedAnswer()).not.toHaveProperty("urlContextMetadata");
   });
 });
