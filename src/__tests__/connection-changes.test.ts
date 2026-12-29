@@ -126,6 +126,7 @@ function service(pointer: Copy | null, faults = "", stored: Record<string, strin
   } as unknown as Parameters<typeof register>[0]);
   return {
     actions, calls, keys, pause, strict,
+    recover() { faults = ""; },
     async state() {
       unreadable = false;
       return [pointer, keys, settings, await getConfiguredGeminiAPIKey()];
@@ -179,17 +180,27 @@ const unreadable: [Outcome, Outcome, Outcome] = [
   [other, both, initial, "old", store + unknown],
 ];
 
+const lost = "[API key] ";
+const lostUnread: [Outcome, Outcome] = [
+  [null, fresh, initial, null, lost.trim()],
+  [other, both, initial, "old", lost + "The earlier connection was not changed."],
+];
+
 // Each row gives the outcomes for no pointer, our copy and another copy.
 const saves: Row[] = [
   ["", success, success, replaced],
   ["setup", [null, none, initial, null, setup + nothing],
     [own, old, initial, "old", setup + unchanged], [other, legacy, initial, "old", setup + unchanged]],
   importFailed,
-  ["import read", importFailed[1],
-    [own, old, initial, "old", refused + "The connection service did not show which key it keeps. Check the connection."],
-    importFailed[3]],
+  ["import read", importFailed[1], [null, old, initial, null, refused + leftover], importFailed[3]],
+  ["import read clear", importFailed[1], [own, old, initial, "old", refused + unsafe], importFailed[3]],
+  ["import read lostClear", importFailed[1], [null, old, initial, null, refused + leftover], importFailed[3]],
   ["lostImport", success, success, replaced],
   ["lostImport delete", success, success, replaced],
+  // The new key may be the one that is stored: nothing may use it, and the answer must not call it the old one.
+  ["lostImport read", lostUnread[0], [null, fresh, initial, null, lost + leftover], lostUnread[1]],
+  ["lostImport read clear", lostUnread[0], [own, fresh, initial, key, lost + unsafe], lostUnread[1]],
+  ["lostImport read lostClear", lostUnread[0], [null, fresh, initial, null, lost + leftover], lostUnread[1]],
   pointerFailed,
   ["pointer delete", [null, fresh, initial, null, store + leftover], success,
     [other, both, initial, "old", store + unused]],
@@ -224,16 +235,17 @@ const uncertain: Outcome = [null, none, cleared, null, warning];
 const failed: Outcome = [null, none, initial, null, combined];
 const stillOwn: Outcome = [own, old, initial, "old", stuck];
 const stillOther: Outcome = [other, legacy, initial, "old", stuck];
+const emptyOther: Outcome = [other, none, initial, null, stuck];
 const removals: Row[] = [
   ["", gone, gone, gone],
-  ["clear", gone, stillOwn, stillOther],
-  ["unknownClear", [null, none, initial, null, stuck], stillOwn, stillOther],
+  ["clear", gone, stillOwn, emptyOther],
+  ["unknownClear", [null, none, initial, null, stuck], stillOwn, emptyOther],
   ["lostClear", gone, gone, gone],
   ["settings", stale, stale, stale],
   ["delete", uncertain, [null, old, cleared, null, warning], uncertain],
-  ["deleteOther", gone, gone, [null, legacy, cleared, null, warning]],
+  ["deleteOther", gone, gone, stillOther],
   ["settings delete", failed, [null, old, initial, null, combined], failed],
-  ["settings deleteOther", stale, stale, [null, legacy, initial, null, combined]],
+  ["settings deleteOther", stale, stale, stillOther],
 ];
 
 async function check(work: Promise<unknown>, state: () => Promise<unknown>, expected: Outcome) {
@@ -267,9 +279,12 @@ for (const [index, before] of [null, own, other].entries()) {
       "faults [$faults]", async ({ faults, expected }) => {
         const host = service(before, faults);
         await check(disconnect(), host.state, expected);
-        const stopped = expected[4] === stuck;
-        expect(host.calls).toEqual(stopped ? ["clear"] :
-          ["clear", "settings", ...(before === other ? ["deleteOther"] : []), "delete"]);
+        const steps = [...(before === other ? ["deleteOther"] : []), "clear", "settings", "delete"];
+        expect(host.calls).toEqual(expected[4] !== stuck ? steps :
+          steps.slice(0, steps.indexOf(faults.includes("deleteOther") ? "deleteOther" : "clear") + 1));
+        // Whatever failed, the next disconnect still finds every copy.
+        host.recover();
+        await check(disconnect(), host.state, gone);
       },
     );
   });
@@ -282,6 +297,8 @@ describe("a stored key without a pointer", () => {
     ["import", null, older, refused + nothing],
     ["import", other, { ...legacy, ...older }, refused + unchanged],
     ["import read", null, older, refused.trim()],
+    ["lostImport read", null, fresh, lost.trim()],
+    ["lostImport read", other, both, lost + "The earlier connection was not changed."],
     ["import read", other, { ...legacy, ...older }, kept],
     ["ignoredImport", null, older, verify + leftover],
     ["ignoredImport", other, { ...legacy, ...older }, verify + unused],
@@ -382,7 +399,7 @@ describe("connection order", () => {
   it("allows both disconnects", async () => {
     const host = service(other);
     await expect(Promise.all([disconnect(), disconnect()])).resolves.toEqual([undefined, undefined]);
-    expect(host.calls).toEqual(["clear", "settings", "deleteOther", "delete", "clear", "settings", "delete"]);
+    expect(host.calls).toEqual(["deleteOther", "clear", "settings", "delete", "clear", "settings", "delete"]);
     expect(await host.state()).toStrictEqual([null, none, cleared, null]);
   });
 

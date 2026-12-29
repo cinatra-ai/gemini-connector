@@ -103,16 +103,16 @@ export async function saveKey<T>(
   if (readback !== key) {
     // Nothing proves that this save wrote the stored key, so it stays: it can be an older one.
     if (rejection !== undefined) {
+      if (readback) return failed(rejection);
       // No key and an unreadable one give the same answer: claim nothing about a copy.
-      if (!readback && !matches(before, ops.own)) {
+      if (!matches(before, ops.own)) {
         return fail(rejection, before ? "The earlier connection was not changed." : "");
       }
-      return failed(rejection, false, readback ? unchanged :
-        "The connection service did not show which key it keeps. Check the connection.");
     }
+    // The pointer says that its key was verified. This one can be the new key, so no call may use it.
     if (matches(before, ops.own)) await confirmed(ops.clearPointers);
     return failed(
-      "Nango credential verification failed: the readback value did not match the saved credential.",
+      rejection ?? "Nango credential verification failed: the readback value did not match the saved credential.",
       true,
       `The ${name} connection could not be removed and may use a key that was not verified. Disconnect it and save the key again.`,
     );
@@ -146,19 +146,17 @@ export async function saveKey<T>(
 
 export async function disconnect(name: string, ops: Operations) {
   const failure = new ConnectionChangeError(`The ${name} connection could not be removed. Try again.`);
-  let saved: Copy | null;
   try {
-    saved = ops.readPointer();
+    const saved = ops.readPointer();
+    // Only the pointer knows the address of another copy, so it stays until that copy is gone.
+    if (saved && !matches(saved, ops.own)) await ops.deleteCopy(saved);
     if (!(await confirmed(ops.clearPointers)) && ops.readPointer()) throw failure;
   } catch {
     throw failure;
   }
 
   const cleared = await confirmed(ops.clearSettings);
-  const remove = (copy: Copy) => confirmed(() => ops.deleteCopy(copy));
-  const otherDeleted = !saved || matches(saved, ops.own) || await remove(saved);
-  const ownDeleted = await remove(ops.own);
-  if (!otherDeleted || !ownDeleted) {
+  if (!(await confirmed(() => ops.deleteCopy(ops.own)))) {
     const detail = cleared ? "" : ", but its settings could not be cleared";
     throw new ConnectionChangeError(
       `${name} is disconnected here${detail}. The copy of the key at the connection service may still exist.`,
