@@ -84,6 +84,18 @@ export function takesThinkingLevel(model: string, effort: GeminiEffort): boolean
 }
 
 /**
+ * Whether the connector opens a web page with `model`: every text model of Gemini 3 or
+ * later. Of the older ones Google names `gemini-2.5-flash-lite` only, and it documents a
+ * JSON format together with a built-in tool for Gemini 3 and 4 only.
+ *
+ * https://aistudio.google.com/docs/url-context and
+ * https://aistudio.google.com/docs/structured-output, read on 2026-12-27.
+ */
+export function readsWebPages(model: string): boolean {
+  return isThinkingModel(model.replace(/^models\//, ""));
+}
+
+/**
  * The longest answer of the models that think, the thinking included. Google calls
  * 8,192 a low cap and names no smaller reserve for the thinking: "Remove hardcoded
  * low caps (such as 8,192) or raise `max_output_tokens` to 65,536."
