@@ -222,7 +222,7 @@ export function getGeminiAPIStatus() {
   };
 }
 
-export { ConnectionChangeError } from "./connection-changes";
+export { ConnectionChangeError, settingsNotWritten } from "./connection-changes";
 
 function connection() {
   const nango = geminiNango();

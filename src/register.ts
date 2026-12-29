@@ -33,6 +33,7 @@ import {
   saveGeminiAPISettings,
   clearGeminiAPISettings,
   ConnectionChangeError,
+  settingsNotWritten,
   getGeminiAPIStatus,
   getGeminiAPISettings,
   saveDefaultGeminiModel,
@@ -312,6 +313,28 @@ export function register(ctx: ExtensionHostContext): void {
     },
   });
 
+  /** Write the choice of the default model, or say why the choice stays as it was. */
+  const saveModel = async (model: string): Promise<{ banner: string; message?: string }> => {
+    if (model === LATEST_MODEL_OPTION) {
+      saveDefaultGeminiModel(undefined);
+    } else if (model && model !== getGeminiAPISettings().defaultModel) {
+      const refused = (why: string) => ({
+        banner: "error",
+        message: `The default model was not changed: ${why}`,
+      });
+      const key = await savedKey();
+      const listed = key ? await listModels(key).catch((error: ModelListError) => error.message) : [];
+      if (typeof listed === "string") return refused(listed);
+      if (!listed.some(({ id }) => id === model)) return refused("this API key does not list that model.");
+      // Another person can replace the key while its list is read.
+      if ((await savedKey()) !== key) {
+        return refused("the API key was replaced meanwhile. Choose a model again.");
+      }
+      saveDefaultGeminiModel(model);
+    }
+    return { banner: "saved" };
+  };
+
   // WRITE (manage-gated): persist the API key (synced to Nango). The
   // schema-config form posts the flat secret input as JSON; a blank apiKey is
   // ABSENT (saveGeminiAPISettings no-ops on a blank re-submit when a saved
@@ -333,24 +356,11 @@ export function register(ctx: ExtensionHostContext): void {
       });
       if (refusal) return refusal;
       const model = typeof fields.defaultModel === "string" ? fields.defaultModel : "";
-      if (model === LATEST_MODEL_OPTION) {
-        saveDefaultGeminiModel(undefined);
-      } else if (model && model !== getGeminiAPISettings().defaultModel) {
-        const refused = (why: string) => ({
-          banner: "error",
-          message: `The default model was not changed: ${why}`,
-        });
-        const key = await savedKey();
-        const listed = key ? await listModels(key).catch((error: ModelListError) => error.message) : [];
-        if (typeof listed === "string") return refused(listed);
-        if (!listed.some(({ id }) => id === model)) return refused("this API key does not list that model.");
-        // Another person can replace the key while its list is read.
-        if ((await savedKey()) !== key) {
-          return refused("the API key was replaced meanwhile. Choose a model again.");
-        }
-        saveDefaultGeminiModel(model);
-      }
-      return { banner: "saved" };
+      return saveModel(model).catch((error) => {
+        // The key of the same submission is stored by now.
+        if (apiKey.trim()) return told(settingsNotWritten("Gemini"));
+        throw error;
+      });
     },
   });
 
