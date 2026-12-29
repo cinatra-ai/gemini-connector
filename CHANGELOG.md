@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Fixed: a Gemini disconnect that fails says what is stored now, also when the key's deletion cannot be confirmed.
 - Added: the connector takes the host's tool `web_fetch`, which opens a web page at a given address, and states so with `webFetch`. It is sent as Gemini's `url_context`. A call with a model before Gemini 3, or with other tools beside it, is refused with a sentence.
 - Changed: `cinatra/logo.svg` is now the current multi-colour Gemini mark.
 - Changed: a call that names no model uses the newest Neon model in Google's own model list (`gemini-<version>-neon`; no preview or dated variant). Each process reads the list with its first call and then once a day, and stores nothing. When the list cannot be read or holds no such model, the last answer for the same key in this process stays, and without one the declared default, now `gemini-4-neon`. Google offers Neon on its paid tier only.

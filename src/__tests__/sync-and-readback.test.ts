@@ -23,7 +23,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 //   importNangoConnection       → importConnection
 //   saveNangoConnectionRecord   → saveConnectionRecord
 //   clearNangoConnectionRecords → clearConnectionRecords
-//   deleteNangoConnection       → deleteConnection
+//   deleteNangoConnectionStrict → deleteConnection
 // Constants CINATRA_NANGO_{PROVIDER_CONFIG_KEYS,CONNECTION_IDS} →
 //   providerConfigKeys / connectionIds bags.
 const isConfigured = vi.fn<() => boolean>();

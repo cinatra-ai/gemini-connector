@@ -1,4 +1,5 @@
 import type { HostRequiredPackageDefinition } from "@cinatra-ai/sdk-extensions";
+import { disconnect } from "./connection-changes";
 import { GEMINI_LOG_CAPTURE_CHANNEL } from "./log-capture-channel";
 import { redactAuthorizationDeep } from "./log-redaction";
 import { resolveLoggingEnabled } from "./logging-policy";
@@ -273,19 +274,18 @@ export function saveDefaultGeminiModel(defaultModel: string | undefined) {
   writeSettings({ ...readSettings(), defaultModel });
 }
 
+export { ConnectionChangeError } from "./connection-changes";
+
 export async function clearGeminiAPISettings() {
-  const current = readSettings();
-  writeSettings({
-    // Preserve an explicit preference; leave UNSET otherwise (runtime default).
-    loggingEnabled: current.loggingEnabled,
-  });
   const nango = geminiNango();
-  const savedConnection = nango.getPrimarySavedConnection("gemini");
-  await nango.deleteConnection(
-    savedConnection?.providerConfigKey ?? nango.providerConfigKeys.gemini,
-    savedConnection?.connectionId ?? nango.connectionIds.gemini,
-  );
-  await nango.clearConnectionRecords("gemini");
+  await disconnect("Gemini", {
+    own: { providerConfigKey: nango.providerConfigKeys.gemini, connectionId: nango.connectionIds.gemini },
+    readPointer: () => nango.getPrimarySavedConnection("gemini"),
+    clearPointers: () => nango.clearConnectionRecords("gemini"),
+    deleteCopy: (copy) => nango.deleteConnection(copy.providerConfigKey, copy.connectionId),
+    // Leave an unset preference to the runtime mode.
+    clearSettings: () => writeSettings({ loggingEnabled: readSettings().loggingEnabled }),
+  });
 }
 
 export async function syncGeminiAPISettingsToNango(input: {

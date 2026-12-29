@@ -11,12 +11,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  ConnectionChangeError: class extends Error {},
   saveGeminiAPISettings: vi.fn(async () => ({})),
   clearGeminiAPISettings: vi.fn(async () => ({})),
   getGeminiAPIStatus: vi.fn(() => ({ status: "not_connected", detail: "Add a key." })),
 }));
 
 vi.mock("../index", () => ({
+  ConnectionChangeError: mocks.ConnectionChangeError,
   getConfiguredGeminiAPIKey: vi.fn(async () => null),
   getGeminiLoggingSettings: vi.fn(() => ({ enabled: true, directory: "/tmp" })),
   saveGeminiLoggingSettings: vi.fn(async () => {}),
@@ -161,4 +163,15 @@ describe("gemini-connector register(ctx) — schema-config named actions", () =>
     expect(mocks.clearGeminiAPISettings).toHaveBeenCalledOnce();
     expect(r).toEqual({ banner: "cleared" });
   });
+
+  it("clearConnection shows our own words and keeps another error an error", async () => {
+    const guarded = makeCtx({ "@cinatra-ai/host:extension-action-guard": { require: async () => {} } });
+    register(guarded.ctx);
+    const { handler } = actionById(guarded.uiActions, "clearConnection");
+    mocks.clearGeminiAPISettings.mockRejectedValueOnce(new mocks.ConnectionChangeError("Our words."));
+    await expect(handler({})).resolves.toEqual({ banner: "error", message: "Our words." });
+    mocks.clearGeminiAPISettings.mockRejectedValueOnce(new Error("other"));
+    await expect(handler({})).rejects.toThrow("other");
+  });
+
 });
