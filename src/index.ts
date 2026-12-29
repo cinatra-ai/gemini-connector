@@ -304,7 +304,9 @@ export function clearGeminiAPISettings() {
 export function syncGeminiAPISettingsToNango(input: { apiKey: string }) {
   return changeGeminiConnection(async () => {
     if (!geminiNango().isConfigured()) return;
-    await saveKey("Gemini", input.apiKey.trim(), { ...connection(), writeSettings: () => {} });
+    const key = input.apiKey.trim();
+    if (!key) throw new Error("Enter a Gemini API key to continue.");
+    await saveKey("Gemini", key, { ...connection(), writeSettings: () => {} });
   });
 }
 
