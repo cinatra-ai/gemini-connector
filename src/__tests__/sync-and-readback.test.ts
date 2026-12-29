@@ -7,9 +7,7 @@
 //
 // getConfiguredGeminiAPIKey() REQUIRES a saved local Nango pointer
 //   (getPrimarySavedConnection) before reading credentials. A
-//   save→import→readback-fail sequence (which correctly skips
-//   saveConnectionRecord) MUST leave NO usable Gemini credential
-//   reachable to the LLM provider.
+//   call must never fall back to a copy without a pointer.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
@@ -23,7 +21,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 //   importNangoConnection       → importConnection
 //   saveNangoConnectionRecord   → saveConnectionRecord
 //   clearNangoConnectionRecords → clearConnectionRecords
-//   deleteNangoConnection       → deleteConnection
+//   deleteNangoConnectionStrict → deleteConnection
 // Constants CINATRA_NANGO_{PROVIDER_CONFIG_KEYS,CONNECTION_IDS} →
 //   providerConfigKeys / connectionIds bags.
 const isConfigured = vi.fn<() => boolean>();
@@ -144,6 +142,8 @@ describe("syncGeminiAPISettingsToNango — readback-safe", () => {
     );
 
     expect(saveConnectionRecord).not.toHaveBeenCalled();
+    expect(deleteConnection).not.toHaveBeenCalled();
+    expect(clearConnectionRecords).not.toHaveBeenCalled();
 
     // The thrown message MUST NOT contain the submitted key, the readback
     // value, or any partial.
