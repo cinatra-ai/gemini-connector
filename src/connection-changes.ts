@@ -2,17 +2,25 @@ import { withoutKey } from "./without-key";
 
 export class ConnectionChangeError extends Error {}
 
+const longestWait = 30_000;
+
 export function inOrder<T>(queue: string, name: string, run: () => T | Promise<T>): Promise<T> {
   const queues = globalThis as typeof globalThis & { [key: symbol]: Promise<void> | undefined };
   const slot = Symbol.for(queue);
   const previous = queues[slot] ?? Promise.resolve();
+  const tooLate = () => new ConnectionChangeError(
+    `Another change to the ${name} connection is still running. Nothing was changed. Try again.`,
+  );
+  const asked = performance.now();
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new ConnectionChangeError(
-      `Another change to the ${name} connection is still running. Nothing was changed. Try again.`,
-    )), 30_000);
+    timer = setTimeout(() => reject(tooLate()), longestWait);
   });
-  const result = Promise.race([previous, timeout]).finally(() => clearTimeout(timer)).then(run);
+  const result = Promise.race([previous, timeout]).finally(() => clearTimeout(timer)).then(() => {
+    // A blocked process runs its timers late, so the time is read again before the start.
+    if (performance.now() - asked >= longestWait) throw tooLate();
+    return run();
+  });
   // A timed-out waiter must not let the next change pass its predecessor.
   queues[slot] = Promise.allSettled([previous, result]).then(() => {});
   return result;

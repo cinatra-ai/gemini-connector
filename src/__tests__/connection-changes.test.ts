@@ -426,6 +426,26 @@ describe("connection order", () => {
   });
 });
 
+// A blocked process runs its timers late, so the timer alone cannot end a wait.
+it("does not start a change whose time is over although no timer has run", async () => {
+  const host = service(own);
+  const hold = host.pause("import");
+  const first = save();
+  await hold.entered;
+  const late = disconnect().catch((error) => error);
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 30_000);
+  hold.release();
+  await expect(first).resolves.toStrictEqual(saved);
+  expect(await late).toBeInstanceOf(ConnectionChangeError);
+  expect((await late).message).toBe(
+    "Another change to the Gemini connection is still running. Nothing was changed. Try again.",
+  );
+  clock.mockRestore();
+  expect(host.calls).not.toContain("clear");
+  expect(await host.state()).toStrictEqual([own, fresh, saved, key]);
+  await check(disconnect(), host.state, gone);
+});
+
 // Matching just the id can erase another integration's key.
 describe("provider settings", () => {
   const unrelated = { ...own, providerConfigKey: "unrelated" };
