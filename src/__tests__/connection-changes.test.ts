@@ -34,10 +34,10 @@ function service(pointer: Copy | null, faults = "") {
     "@cinatra-ai/host:extension-action-guard": { require: async () => {} },
     "@cinatra-ai/host:connector-config": {
       read: () => settings,
-      write: (_: string, value: GeminiAPISettings) => {
+      update: (_: string, change: (stored: GeminiAPISettings) => GeminiAPISettings) => {
         calls.push("settings");
         if (fail("settings")) throw new Error(secret);
-        settings = value;
+        settings = change(settings);
       },
     },
     "nango-system": {

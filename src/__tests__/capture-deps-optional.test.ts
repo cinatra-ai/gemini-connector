@@ -21,7 +21,7 @@ function wirePartialDeps(loggingEnabled: boolean) {
   registerGeminiConnector({
     readConnectorConfigFromDatabase: <T,>(key: string, fallback: T): T =>
       (key === "gemini" ? ({ loggingEnabled } as unknown as T) : fallback),
-    writeConnectorConfigToDatabase: () => {},
+    connectorConfigChanger: () => () => {},
     isAppDevelopmentMode: () => false,
     nango: {} as never,
     // captureLog / captureLogDirectory DELIBERATELY absent.
@@ -52,7 +52,7 @@ describe("capture deps are optional (partial host wiring)", () => {
     registerGeminiConnector({
       readConnectorConfigFromDatabase: <T,>(key: string, fallback: T): T =>
         (key === "gemini" ? ({ loggingEnabled: true } as unknown as T) : fallback),
-      writeConnectorConfigToDatabase: () => {},
+      connectorConfigChanger: () => () => {},
       isAppDevelopmentMode: () => false,
       nango: {} as never,
       captureLog: async () => {

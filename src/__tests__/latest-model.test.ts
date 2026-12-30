@@ -95,8 +95,8 @@ async function startProcess() {
   const services: Record<string, unknown> = {
     "@cinatra-ai/host:connector-config": {
       read: () => settings,
-      write: (_id: string, value: Record<string, unknown>) => {
-        settings = JSON.parse(JSON.stringify(value));
+      update: (_id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+        settings = JSON.parse(JSON.stringify(change(settings)));
       },
     },
     "@cinatra-ai/host:runtime-mode": { isDevelopment: () => false },
