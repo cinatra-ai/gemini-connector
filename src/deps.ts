@@ -77,8 +77,13 @@ export interface GeminiNangoCapability {
 export interface GeminiConnectorDeps {
   /** Read this connector's persisted settings (raw connectorId key). */
   readConnectorConfigFromDatabase: <T>(connectorId: string, fallback: T) => T;
-  /** Write this connector's persisted settings. */
-  writeConnectorConfigToDatabase: (connectorId: string, value: unknown) => void;
+  /** Answers how to change this connector's settings as they are stored at that moment.
+   *  A save takes this first, so a host without `update` refuses it at once. `change` may
+   *  run more than once, so it only computes the new settings. */
+  connectorConfigChanger: () => (
+    connectorId: string,
+    change: (stored: Record<string, unknown>) => Record<string, unknown>,
+  ) => void;
   /** True in the app's development runtime mode (host `@/lib/runtime-mode`).
    *  Gates the dev-only default-on for request/response body logging: unset
    *  logging defaults OFF in production, ON in development. */

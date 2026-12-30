@@ -28,8 +28,8 @@ function wireDeps(opts: { loggingEnabled?: boolean; developmentMode: boolean }) 
   registerGeminiConnector({
     readConnectorConfigFromDatabase: <T>(key: string, fallback: T): T =>
       (CONFIG[key] as T) ?? fallback,
-    writeConnectorConfigToDatabase: (key, value) => {
-      CONFIG[key] = value;
+    connectorConfigChanger: () => (key, change) => {
+      CONFIG[key] = change((CONFIG[key] as Config) ?? {});
     },
     isAppDevelopmentMode: () => opts.developmentMode,
     nango: {} as never,

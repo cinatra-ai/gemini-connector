@@ -95,8 +95,17 @@ export function register(ctx: ExtensionHostContext): void {
   const deps: GeminiConnectorDeps = {
     readConnectorConfigFromDatabase: (connectorId, fallback) =>
       config().read(connectorId, fallback),
-    writeConnectorConfigToDatabase: (connectorId, value) =>
-      config().write(connectorId, value),
+    // `update` is an additive member of the host service, beside the published SDK
+    // contract. Without it a save fails, because a plain write could drop a setting.
+    connectorConfigChanger: () => {
+      const service = config() as HostConnectorConfigService & {
+        update?: ReturnType<GeminiConnectorDeps["connectorConfigChanger"]>;
+      };
+      if (typeof service.update !== "function") {
+        throw new Error("The Gemini settings were not saved: this version of Cinatra cannot change one setting. Update Cinatra.");
+      }
+      return (connectorId, change) => service.update?.(connectorId, change);
+    },
     // Resolved LAZILY at call time (probe-safe): gates the dev-only default-on
     // for request/response body logging.
     isAppDevelopmentMode: () => runtimeMode().isDevelopment(),

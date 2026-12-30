@@ -41,12 +41,16 @@ const deleteConnection = vi.fn(async (..._args: unknown[]): Promise<unknown> => 
 const clearConnectionRecords = vi.fn(async (..._args: unknown[]): Promise<unknown> => undefined);
 
 import {
+  clearGeminiAPISettings,
   getConfiguredGeminiAPIKey,
+  saveDefaultGeminiModel,
   saveGeminiAPISettings,
+  saveGeminiLoggingSettings,
   syncGeminiAPISettingsToNango,
   registerGeminiConnector,
   _resetGeminiDepsForTests,
 } from "../index";
+import { register } from "../register";
 
 const APIKEY = "AIza_test_apikey_1234567890";
 
@@ -63,8 +67,8 @@ beforeEach(() => {
   registerGeminiConnector({
     readConnectorConfigFromDatabase: <T>(key: string, fallback: T): T =>
       (CONFIG_STORE[key] as T) ?? fallback,
-    writeConnectorConfigToDatabase: (key: string, value: unknown) => {
-      CONFIG_STORE[key] = value;
+    connectorConfigChanger: () => (key, change) => {
+      CONFIG_STORE[key] = change((CONFIG_STORE[key] as Record<string, unknown>) ?? {});
     },
     isAppDevelopmentMode: () => false,
     captureLog: async () => {},
@@ -279,5 +283,132 @@ describe("getConfiguredGeminiAPIKey — saved-pointer gate", () => {
     const leaked = await getConfiguredGeminiAPIKey();
     expect(leaked).toBeNull();
     expect(getCredentials).not.toHaveBeenCalled();
+  });
+});
+
+describe("a save changes its own setting and keeps the settings beside it as they are stored at that moment", () => {
+  type Settings = Record<string, unknown>;
+  type Change = (stored: Settings) => Settings;
+  const own = { providerConfigKey: "p", connectionId: "c" };
+  const earlier: Settings = { loggingEnabled: true, defaultModel: "earlier", lastSavedAt: "earlier" };
+  const stored: Settings = { loggingEnabled: false, defaultModel: "newer", lastSavedAt: "newer", another: 1 };
+
+  /** A plain read answers what this process read earlier; a change works on what is stored. */
+  function setup(row: Settings = stored) {
+    const store = { row };
+    let key: string | null = null;
+    const config: Record<string, unknown> = {
+      read: () => ({ ...earlier }),
+      write: () => {
+        throw new Error("the whole row is not written");
+      },
+      update: (_id: string, change: Change) => {
+        store.row = change({ ...store.row });
+      },
+    };
+    const nango = {
+      providerConfigKeys: { gemini: own.providerConfigKey },
+      connectionIds: { gemini: own.connectionId },
+      isNangoConfigured: () => true,
+      getPrimarySavedNangoConnection: () => (key ? own : null),
+      ensureNangoIntegration: vi.fn(async () => null),
+      importNangoConnection: vi.fn(async (input: { credentials: { apiKey: string } }) => {
+        key = input.credentials.apiKey;
+      }),
+      getNangoCredentials: async () => ({ apiKey: key }),
+      saveNangoConnectionRecord: vi.fn(async () => null),
+      clearNangoConnectionRecords: vi.fn(async () => null),
+      deleteNangoConnectionStrict: vi.fn(async () => null),
+    };
+    const services: Record<string, unknown> = { "@cinatra-ai/host:connector-config": config, "nango-system": nango };
+    register({
+      capabilities: {
+        registerProvider: () => {},
+        resolveProviders: (name: string) => [{ packageName: "host", impl: services[name] }],
+      },
+      logger: { captureDirectory: () => "" },
+      ui: { registerSetupSurface: () => {}, registerSettingsSurface: () => {}, registerAction: () => {} },
+    } as unknown as Parameters<typeof register>[0]);
+    return { store, config, nango };
+  }
+
+  it("the save of the API log", async () => {
+    for (const enabled of [true, false]) {
+      const h = setup({ ...stored, loggingEnabled: !enabled });
+      await saveGeminiLoggingSettings(enabled);
+      expect(h.store.row).toEqual({ ...stored, loggingEnabled: enabled });
+    }
+  });
+
+  it("the save of the default model", () => {
+    for (const defaultModel of ["chosen", undefined]) {
+      const h = setup();
+      saveDefaultGeminiModel(defaultModel);
+      expect(h.store.row).toEqual({ ...stored, defaultModel });
+    }
+  });
+
+  it("the save of the API key keeps the API log and the default model as they are stored after the key was checked", async () => {
+    for (const newer of [stored, { another: 1 }]) {
+      const h = setup(earlier);
+      h.nango.saveNangoConnectionRecord.mockImplementationOnce(async () => {
+        h.store.row = newer;
+        return null;
+      });
+      const saved = await saveGeminiAPISettings({ apiKey: APIKEY });
+      const { loggingEnabled, defaultModel } = newer as Settings;
+      expect(saved).toEqual({ lastSavedAt: expect.stringMatching(/^\d{4}-/), loggingEnabled, defaultModel });
+      expect(h.store.row).toEqual(saved);
+    }
+  });
+
+  it("a disconnect keeps the API log and removes the other settings", async () => {
+    for (const [row, left] of [[stored, { loggingEnabled: false }], [{ defaultModel: "newer" }, {}]]) {
+      const h = setup(row);
+      await clearGeminiAPISettings();
+      expect(h.store.row).toEqual(left);
+    }
+  });
+
+  it("a change that runs once more works on the newer settings only", async () => {
+    const saves: [() => unknown, Settings][] = [
+      [() => saveGeminiLoggingSettings(true), { ...stored, loggingEnabled: true }],
+      [() => saveDefaultGeminiModel("chosen"), { ...stored, defaultModel: "chosen" }],
+      [() => saveGeminiAPISettings({ apiKey: APIKEY }), { loggingEnabled: false, defaultModel: "newer", lastSavedAt: expect.any(String) }],
+      [() => clearGeminiAPISettings(), { loggingEnabled: false }],
+    ];
+    for (const [save, expected] of saves) {
+      const h = setup();
+      h.config.update = (_id: string, change: Change) => {
+        change({ ...earlier, before: 1 });
+        h.store.row = change({ ...stored });
+      };
+      const answer = await save();
+      expect(h.store.row).toEqual(expected);
+      if (answer) expect(answer).toEqual(expected);
+    }
+  });
+
+  it("a host that cannot change one setting refuses the save before the key is sent", async () => {
+    const unsupported = "The Gemini settings were not saved: this version of Cinatra cannot change one setting. Update Cinatra.";
+    const h = setup();
+    delete h.config.update;
+    await expect(saveGeminiLoggingSettings(true)).rejects.toThrow(unsupported);
+    expect(() => saveDefaultGeminiModel("chosen")).toThrow(unsupported);
+    await expect(saveGeminiAPISettings({ apiKey: APIKEY })).rejects.toThrow(unsupported);
+    expect(h.nango.ensureNangoIntegration).not.toHaveBeenCalled();
+    expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    expect(h.store.row).toBe(stored);
+  });
+
+  it("a disconnect on a host that cannot change one setting removes the connection and says that the settings stay", async () => {
+    const h = setup();
+    const write = vi.fn();
+    Object.assign(h.config, { update: undefined, write });
+    await expect(clearGeminiAPISettings()).rejects.toThrow("Gemini is disconnected, but its settings could not be cleared. Try again.");
+    expect(h.nango.clearNangoConnectionRecords).toHaveBeenCalledExactlyOnceWith("gemini");
+    expect(h.nango.deleteNangoConnectionStrict).toHaveBeenCalledExactlyOnceWith(own.providerConfigKey, own.connectionId);
+    expect(write).not.toHaveBeenCalled();
+    expect(h.store.row).toBe(stored);
   });
 });

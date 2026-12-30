@@ -49,8 +49,10 @@ function readSettings() {
   return getGeminiDeps().readConnectorConfigFromDatabase<GeminiAPISettings>("gemini", {});
 }
 
-function writeSettings(value: GeminiAPISettings) {
-  getGeminiDeps().writeConnectorConfigToDatabase("gemini", value);
+/** Answers how to change the settings as they are stored at that moment. */
+function settingsChanger() {
+  const changeConfig = getGeminiDeps().connectorConfigChanger();
+  return (change: (stored: GeminiAPISettings) => GeminiAPISettings) => changeConfig("gemini", change);
 }
 
 // Fail-closed development-mode probe: resolves the host runtime-mode service,
@@ -225,20 +227,15 @@ export function getGeminiAPIStatus() {
 export async function saveGeminiAPISettings(input: {
   apiKey?: string;
 }) {
-  const current = getGeminiAPISettings();
   const trimmedInput = input.apiKey?.trim() ?? "";
 
   // The connected-state modal copy says "Leave blank to keep the currently
-  // saved key." A vaulted credential is never reloaded into `current.apiKey`
-  // because DB plaintext is intentionally `undefined`, so the
-  // `trimmedInput || current.apiKey` fallback resolves to undefined on a blank
-  // re-submit and throws "Enter a Gemini API key to continue." Honour the UI
-  // promise: when a saved local pointer exists and no new key was typed, no-op
-  // cleanly.
+  // saved key.": when a saved local pointer exists and no new key was typed,
+  // no-op cleanly.
   if (!trimmedInput) {
     const savedConnection = geminiNango().getPrimarySavedConnection("gemini");
     if (savedConnection) {
-      return current;
+      return getGeminiAPISettings();
     }
     throw new Error("Enter a Gemini API key to continue.");
   }
@@ -247,31 +244,32 @@ export async function saveGeminiAPISettings(input: {
     throw new Error("Configure the connection service first so Gemini API requests can authenticate.");
   }
 
+  const changeSettings = settingsChanger();
   await syncGeminiAPISettingsToNango({ apiKey: trimmedInput });
 
-  const nextSettings: GeminiAPISettings = {
-    apiKey: undefined,
-    lastSavedAt: new Date().toISOString(),
-    // Preserve the operator's explicit logging preference; leave UNSET when
-    // never chosen so the runtime-mode default (OFF in production) applies —
-    // never silently persist default-on.
-    loggingEnabled: current.loggingEnabled,
-    defaultModel: current.defaultModel,
-  };
-  writeSettings(nextSettings);
+  let nextSettings: GeminiAPISettings = {};
+  changeSettings(({ loggingEnabled, defaultModel }) => {
+    nextSettings = {
+      apiKey: undefined,
+      lastSavedAt: new Date().toISOString(),
+      // Preserve the operator's explicit logging preference; leave UNSET when
+      // never chosen so the runtime-mode default (OFF in production) applies —
+      // never silently persist default-on.
+      loggingEnabled,
+      defaultModel,
+    };
+    return nextSettings;
+  });
   return nextSettings;
 }
 
 export async function saveGeminiLoggingSettings(enabled: boolean) {
-  writeSettings({
-    ...readSettings(),
-    loggingEnabled: enabled,
-  });
+  settingsChanger()((stored) => ({ ...stored, loggingEnabled: enabled }));
 }
 
 /** Keeps the model a person chose, or ends the choice when none is given. */
 export function saveDefaultGeminiModel(defaultModel: string | undefined) {
-  writeSettings({ ...readSettings(), defaultModel });
+  settingsChanger()((stored) => ({ ...stored, defaultModel }));
 }
 
 export { ConnectionChangeError } from "./connection-changes";
@@ -284,7 +282,7 @@ export async function clearGeminiAPISettings() {
     clearPointers: () => nango.clearConnectionRecords("gemini"),
     deleteCopy: (copy) => nango.deleteConnection(copy.providerConfigKey, copy.connectionId),
     // Leave an unset preference to the runtime mode.
-    clearSettings: () => writeSettings({ loggingEnabled: readSettings().loggingEnabled }),
+    clearSettings: () => settingsChanger()(({ loggingEnabled }) => ({ loggingEnabled })),
   });
 }
 

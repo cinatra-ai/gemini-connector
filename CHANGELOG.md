@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Fixed: a save of one setting keeps the settings beside it as they are stored at that moment. This needs a Cinatra version whose settings service has `update`.
 - Fixed: a Gemini disconnect that fails says what is stored now, also when the key's deletion cannot be confirmed.
 - Added: the connector takes the host's tool `web_fetch`, which opens a web page at a given address, and states so with `webFetch`. It is sent as Gemini's `url_context`. A call with a model before Gemini 3, or with other tools beside it, is refused with a sentence.
 - Changed: `cinatra/logo.svg` is now the current multi-colour Gemini mark.
